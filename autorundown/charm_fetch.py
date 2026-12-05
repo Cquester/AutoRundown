@@ -43,6 +43,26 @@ class Cancelled(Exception):
     pass
 
 
+def session_settings(lt) -> dict:
+    """The libtorrent session's settings (`lt` is the libtorrent module,
+    passed in so this module imports where libtorrent isn't installed)."""
+    return {
+        "listen_interfaces": "0.0.0.0:0,[::]:0",     # any free port, closed with the session
+        "enable_upnp": False, "enable_natpmp": False, "enable_lsd": False,
+        "enable_dht": True,
+        "upload_rate_limit": UPLOAD_CAP,
+        # the cap is for uploaded *payload* only. libtorrent's default
+        # (True) counts the TCP/IP overhead of the download -- its ACKs and
+        # requests -- against the upload limit, so 4 KB/s throttled the
+        # download itself: 87 KB/s from 80-90 peers on the LEMON torrent,
+        # 2.5 MB/s from ~160 with this off and still only 136 KB uploaded
+        # in 10 minutes (2026-12-05, docs/notes/importing.md)
+        "rate_limit_ip_overhead": False,
+        "alert_mask": lt.alert_category.error | lt.alert_category.storage
+                      | lt.alert_category.status,
+    }
+
+
 def layout_of_torrent(torrent: Path) -> Layout:
     import libtorrent as lt
     ti = lt.torrent_info(str(torrent))
@@ -65,14 +85,7 @@ class TorrentSwarm(Swarm):
         self.root = Path(work) / "data"     # files land at data/operation-charm/...
         self.root.mkdir(parents=True, exist_ok=True)
         self.resume = Path(work) / "resume.dat"
-        self.session = lt.session({
-            "listen_interfaces": "0.0.0.0:0,[::]:0",     # any free port, closed with the session
-            "enable_upnp": False, "enable_natpmp": False, "enable_lsd": False,
-            "enable_dht": True,
-            "upload_rate_limit": UPLOAD_CAP,
-            "alert_mask": lt.alert_category.error | lt.alert_category.storage
-                          | lt.alert_category.status,
-        })
+        self.session = lt.session(session_settings(lt))
         if self.resume.is_file():
             p = lt.read_resume_data(self.resume.read_bytes())
         else:
