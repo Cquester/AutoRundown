@@ -18,6 +18,7 @@ segno>=1.6
 # and versions before 6.19 have known parsing vulnerabilities
 pypdf>=6.19
 # one car from Operation CHARM's torrent (charm_fetch.py; charm_download.py).
-# Windows wheels exist for the MSI's Python; elsewhere install it by hand --
-# without it the CHARM card says "libtorrent missing" and nothing else changes
+# Windows wheels exist for the MSI's Python; on a Linux server install.sh
+# links the distro's python3-libtorrent into the venv; elsewhere install it by
+# hand -- without it the CHARM card says "libtorrent missing", nothing else changes
 libtorrent>=2.0.9; sys_platform == "win32"

@@ -18,7 +18,11 @@ It names the apt packages to install (`python3-venv`; optionally
 - Browse falls back to the page's own list
 - "Delete all Mercedes data" uses the freedesktop Trash
 - there is no tray, autostart or MSI
-- libtorrent (the hidden CHARM card) is not installed
+- libtorrent (the CHARM card) has no PyPI wheel for Linux's current
+  Pythons, so `install.sh` names `python3-libtorrent` as optional and, when
+  it is installed, symlinks that one module into the venv (2026-12-05; not
+  `--system-site-packages`, which would bring every distro package along).
+  `server_test.sh` step 6 installs it and checks `/api/import/charm` sees it
 
 `wis_paths.REPO` also counts a copy with `tests/` and no `.git` (a test
 box's snapshot) as a checkout. Before that, `test_vm_jobs.py` failed in
@@ -37,6 +41,10 @@ covers:
 - **lingering, then a container restart**: the app answers with nobody
   signed in, running as `shop`
 - **a second run (an update)**: one service, still answering
+- **libtorrent** (2026-12-05): `--check` names it as optional; after
+  `apt install python3-libtorrent` (as root, what the person does with
+  sudo) a run links it, the venv imports it, the app's CHARM card sees it,
+  and a further run keeps one link
 
 It needs network (apt, pip), so it runs outside the test boxes. It found
 that `systemctl --user` fails with a raw dbus error when there is no

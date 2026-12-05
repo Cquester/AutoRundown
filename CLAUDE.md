@@ -9,8 +9,9 @@ context: what is already decided, what is already tried, and what will break.
 `records`, plain folders), index, retrieval, AI query layer (four providers), web UI with
 Shop setup, shop-network access, Windows MSI (built on the PC), CI, "Add a
 car" from LEMON's zip (the app opens LEMON's page, the user saves the zip,
-the app imports it), one car from Operation CHARM's torrent (built, hidden:
-hours per car, timed under an upload-overhead throttle fixed 2026-12-05). Not built: macOS/Linux packages (they run from source, by the
+the app imports it), one car from Operation CHARM's torrent (shown again
+2026-12-05: a 2013 Corolla in ~40 min once an upload-overhead throttle was
+fixed; also on the Linux server). Not built: macOS/Linux packages (they run from source, by the
 user's decision), code signing (SignPath Foundation's `sign` job is in
 `ci.yml`, off until the project is approved and set up:
 `windows-installer.md`, "Code signing"), the LEMON torrent download (not practical per
@@ -725,11 +726,14 @@ in `docs/notes/`. The ones most likely to be undone by accident:
   agreement and several block automated requests; the server asks no
   supplier anything. Worldpac is left out until the user has looked into
   speedDIAL 2.0's API with Worldpac. (`epc-source.md`)
-- **CHARM: one car from the swarm only, plan first, never seeds** (its
-  card is hidden since 2026-10-27; keep the code); the
-  `.torrent` is the one file from charm.li. A car's text is ~200 MB, its
-  images ~9 GB (spread through their group). Data from the swarm is
-  untrusted: every offset is checked (`charm.BadData`). (`importing.md`)
+- **CHARM: one car from the swarm only, plan first, never seeds** (card
+  hidden 2026-10-27, shown again 2026-12-05). The 4 KB/s upload cap
+  counts payload only (`rate_limit_ip_overhead` off): counted with IP
+  overhead it throttled the download to ~90 KB/s. Reads that need pieces
+  ask for a whole pass's pieces at once, never one per image (the
+  Corolla's big images cost ~1 min a piece). The `.torrent` is the one
+  file from charm.li. Data from the swarm is untrusted: every offset is
+  checked (`charm.BadData`). (`importing.md`)
 - **The MCP server is read-only, loopback-only, and never Ask** (2026-11-15,
   the user: "only on this computer for now"; from outside it would be a
   connector, later). `mcp_server.py` asks the running app's routes, so

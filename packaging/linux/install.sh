@@ -48,6 +48,16 @@ else
     echo "  Java for the VM import: none with Nashorn -- only needed for the Mercedes VM import"
     echo "              (sudo apt install openjdk-8-jre-headless)"
 fi
+# libtorrent for "Add a car" from Operation CHARM's torrent (charm_fetch.py).
+# PyPI has no Linux wheel for current Pythons, so it is the distro's package,
+# linked into the venv below.
+lt_so="$(python3 -c 'import libtorrent; print(libtorrent.__file__)' 2> /dev/null || true)"
+if [ -n "$lt_so" ]; then
+    echo "  libtorrent for CHARM cars: $lt_so"
+else
+    echo "  libtorrent for CHARM cars: not installed -- only needed to add a car from"
+    echo "              Operation CHARM's torrent (sudo apt install python3-libtorrent)"
+fi
 [ $CHECK_ONLY = 1 ] && exit 0
 
 # start at boot, before anyone signs in (a server nobody logs in to)
@@ -77,6 +87,21 @@ if [ ! -x "$REPO/.venv/bin/python" ]; then
 fi
 "$REPO/.venv/bin/pip" install --quiet --upgrade pip
 "$REPO/.venv/bin/pip" install --quiet -r "$REPO/requirements.txt" -r "$REPO/requirements-extractor.txt"
+# the distro's libtorrent module, and only it, into the venv (not
+# --system-site-packages: every other distro package would come along). It is
+# built for the system python3 the venv was made from; if the two ever differ
+# the import fails and the CHARM card says "libtorrent missing", nothing worse.
+site="$("$REPO/.venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+find "$site" -maxdepth 1 -name 'libtorrent*.so' -type l -delete
+if [ -n "$lt_so" ] && ! "$REPO/.venv/bin/python" -c 'import libtorrent' 2> /dev/null; then
+    ln -s "$lt_so" "$site/"
+    if "$REPO/.venv/bin/python" -c 'import libtorrent' 2> /dev/null; then
+        echo "  libtorrent linked into the venv"
+    else
+        echo "  libtorrent is installed but the venv's Python can't load it" >&2
+        find "$site" -maxdepth 1 -name 'libtorrent*.so' -type l -delete
+    fi
+fi
 
 mkdir -p "$UNIT_DIR"
 sed "s#@REPO@#$REPO#g" "$REPO/packaging/linux/autorundown.service" > "$UNIT_DIR/autorundown.service"
