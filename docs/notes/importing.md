@@ -247,7 +247,13 @@ peers more than for bandwidth. The 14 were big images whose overflow
 pages cross into the next piece (the plan counts only leaf pieces):
 `image_entries` + `overflow_pieces` now find them all first and fetch
 them in batches (`tests/test_charm.py`: the sample's big images, no
-one-piece fetch while writing). Not re-timed after that fix.
+one-piece fetch while writing). **Re-timed with that fix** (same car, a
+fresh work folder, one run, 08:17-08:50): find the car 4 min, its pages
+5 min, text 1 min, image index 9 min, 70 image pieces 10 min, then "21
+more pieces for the larger images" in one batch, 2.7 min; the 11,840
+images written in 10 s with no fetch at all; **33 min in all**, 578 MB
+kept. The one-piece-at-a-time walks (index, pages, image index: ~19 min)
+are now most of it.
 On Linux `install.sh` links the distro's `python3-libtorrent` into the
 venv (`windows-installer.md`). (The LEMON tab's "One car from Operation
 CHARM" card, 2026-10-27; the user chose one car at a time, text and images
