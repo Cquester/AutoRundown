@@ -281,6 +281,23 @@ pr.feed("[01:02:03] == CHARM: opening the torrent (checking the pieces already o
 pr.feed("[01:02:33] checking the pieces on disk: 6%")
 check("6%" in pr.detail, f"the first file check shows how far it is: {pr.as_dict()}")
 
+print("the swarm session: upload payload capped, the download not throttled by it")
+try:
+    import libtorrent as lt
+except ImportError:
+    lt = None
+    print("  skip libtorrent is not installed")
+if lt is not None:
+    from autorundown.charm_fetch import UPLOAD_CAP, session_settings
+    st = session_settings(lt)
+    known = lt.default_settings()
+    check(all(k in known for k in st), f"every setting is one libtorrent knows: "
+          f"{[k for k in st if k not in known]}")
+    check(st["rate_limit_ip_overhead"] is False,
+          "IP overhead isn't counted against the upload cap (it throttled the download)")
+    check(st["upload_rate_limit"] == UPLOAD_CAP == 4 * 1024, "upload payload still capped at 4 KB/s")
+    check(not st["enable_upnp"] and not st["enable_natpmp"], "no router ports opened")
+
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{'all passed' if not fails else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)

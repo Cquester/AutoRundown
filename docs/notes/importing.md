@@ -211,13 +211,30 @@ and a 64 MB-piece torrent can't hand over one vehicle. Images are
   so one car's text is spread over most of the file: **per-car text from
   this torrent is not practical** (a whole-file download is ~4.5 days on
   its swarm). This is why "Add a car" uses LEMON's own zip.
+  **That ~4.5 days was the throttle below, not the swarm** (measured
+  2026-12-05 on the user's Ubuntu server, libtorrent 2.0.12, only
+  `lemon/index.json` + `lemon/pages.mtbl`, `charm_fetch`'s settings, 10
+  minutes each): with libtorrent's default `rate_limit_ip_overhead=True`
+  the download's own TCP/IP overhead (ACKs, requests) counts against the
+  4 KB/s upload cap, and the download averaged 87 KB/s from 80-90 peers
+  (~4.2 days for 31.5 GB). With it off and the same cap, 2.5 MB/s from
+  ~160 peers (an estimated ~3.5 h for the whole file), and 136 KB
+  uploaded in all. `charm_fetch.session_settings` turns it off since
+  then; payload upload is still capped at 4 KB/s. Per-car text is still
+  spread over most of the file; whether a whole-file download is now
+  worth it is the user's call.
 
 **One car from Operation CHARM** -- **built, tested, hidden** (2026-10-27,
 the user: hours per car on its swarm, "waiting an entire day isn't worth
 it"; `#impCharmBox` has `hidden`, the code and `tests/test_charm.py` stay).
 The real image run, a 2013 Toyota Corolla, stopped at the user's 1-hour
 limit: 41 of its 70 image pieces had arrived, enough for 84% of its
-images. (The LEMON tab's "One car from Operation
+images. **Every CHARM timing here (that run, the text-only run below,
+"hours per car") was taken under the upload-overhead throttle** described
+above for the LEMON torrent (fixed since 2026-12-05: the 4 KB/s cap
+counted the download's ACKs and requests). CHARM has not been timed
+since; its swarm had far fewer peers than LEMON's, so the LEMON speed-up
+says nothing certain about CHARM. Unhiding the card is the user's call. (The LEMON tab's "One car from Operation
 CHARM" card, 2026-10-27; the user chose one car at a time, text and images
 together, with a "Text only" choice when the images are large). CHARM
 (charm.li, 1982-2013) is where LEMON's data came from: the LEMON zip of the
@@ -298,7 +315,8 @@ How it is built (`autorundown/charm.py`, `charm_fetch.py`, `charm_download.py`):
 
 **The real text-only run** (2026-10-27, the 190E into a throwaway home):
 26 real pieces in all (416 MB on disk; the last one 16 MB in ~2.5 min at
-~200 KB/s from 5-15 peers, upload held at the 4 KB/s cap), 12,954 pages
+~200 KB/s from 5-15 peers, upload held at the 4 KB/s cap -- which then
+also throttled the download, see above), 12,954 pages
 written in 7 s, `ingest.py --importer lemon` 6 s. Against the LEMON zip
 of the same car, each in its own throwaway index: the same doc_id, make,
 model and engine; 12,886 vs 12,833 pages, 5,483 vs 5,624 unique; every
