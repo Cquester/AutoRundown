@@ -834,16 +834,19 @@ Three importers ship:
 All three can be run from Shop setup → *Manuals*, which detects which one a
 folder needs.
 
-**One car from Operation CHARM** (built, hidden for now: a car takes hours on
-its swarm). CHARM (charm.li, 1982-2013) shares its whole
-archive as one 758 GB torrent. `charm_download.py` downloads a single car from it: point it at
-`operation-charm.torrent` (charm.li's About page, "Download our data!"), name
-the car, and *Check size* fetches the car's text (~200 MB) and shows what the
-rest needs before anything big starts. A car's images can be several GB, as
-one car's pictures are spread through the image file; *Text only* skips them.
-It only uses the swarm, never seeds, and deletes the torrent data afterwards;
-the car is imported like a LEMON manual. Needs `pip install libtorrent`
-(bundled in the Windows installer).
+**One car from Operation CHARM** (Shop setup → *Manuals* → *LEMON*). CHARM
+(charm.li, 1982-2013) shares its whole archive as one 758 GB torrent.
+`charm_download.py` downloads a single car from it, with no website needed:
+point it at `operation-charm.torrent` (charm.li's About page, "Download our
+data!"), name the car, and *Check size* fetches the car's text and shows what
+the rest needs before anything big starts. A 2013 Toyota Corolla took about
+40 minutes in all: 1.4 GB for its text and the archive's index, 1.1 GB for
+its images, 580 MB kept. Speed depends on who is sharing CHARM at the time;
+*Text only* skips the images. It only uses the swarm, never seeds, and deletes
+the torrent data afterwards; the car is imported like a LEMON manual. Needs
+libtorrent: bundled in the Windows installer; on a Linux server
+`sudo apt install python3-libtorrent`, then run `install.sh` again; elsewhere
+`pip install libtorrent`.
 
 ---
 

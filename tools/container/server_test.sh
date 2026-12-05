@@ -160,6 +160,31 @@ answer 60 && ok "... the app answers again" || fail "nothing answers after the u
 n="$("${SSH[@]}" "systemctl --user list-units --all --no-legend 'autorundown*' | wc -l" || true)"
 [ "$n" = 1 ] && ok "... one autorundown service" || fail "$n autorundown units"
 
+step "6. libtorrent for CHARM cars (optional)"
+grep -q "sudo apt install python3-libtorrent" "$WORK/check.log" \
+    && ok "without it, --check names python3-libtorrent as optional" \
+    || { fail "--check doesn't name python3-libtorrent:"; cat "$WORK/check.log"; }
+# what the person runs with sudo
+docker exec "$NAME" bash -c "apt-get update -qq && apt-get install -y -qq --no-install-recommends python3-libtorrent" \
+    > "$WORK/apt.log" 2>&1 || { fail "apt install python3-libtorrent failed:"; tail -5 "$WORK/apt.log"; }
+if "${SSH[@]}" "bash AutoRundown/packaging/linux/install.sh" > "$WORK/install3.log" 2>&1; then
+    ok "install.sh runs again with it"
+else
+    fail "install.sh failed with libtorrent:"; tail -30 "$WORK/install3.log"
+fi
+"${SSH[@]}" "AutoRundown/.venv/bin/python -c 'import libtorrent'" 2> /dev/null \
+    && ok "... the app's venv imports libtorrent" || fail "the venv can't import libtorrent"
+answer 60 && ok "... the app answers again" || fail "nothing answers after the libtorrent run"
+TUNNEL=$((20000 + RANDOM % 20000))
+"${SSH[@]}" -f -N -L "$TUNNEL:localhost:8756" -o ExitOnForwardFailure=yes || fail "no ssh -L tunnel"
+sleep 1
+lt="$(curl -s "http://localhost:$TUNNEL/api/import/charm" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("libtorrent"))' 2> /dev/null || true)"
+pkill -f "$TUNNEL:localhost:8756" 2> /dev/null || true
+[ "$lt" = True ] && ok "... and the app's CHARM card sees it (/api/import/charm)" \
+    || fail "/api/import/charm libtorrent: $lt"
+"${SSH[@]}" "bash AutoRundown/packaging/linux/install.sh" > "$WORK/install4.log" 2>&1 \
+    && ok "... and a run after that keeps one link, no error" || { fail "rerun failed:"; tail -10 "$WORK/install4.log"; }
+
 echo
 if [ $FAILS = 0 ]; then echo "all passed (Ubuntu $UBUNTU)"; else echo "$FAILS FAILED (Ubuntu $UBUNTU)"; fi
 [ $FAILS = 0 ]

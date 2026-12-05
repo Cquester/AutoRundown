@@ -159,6 +159,16 @@ imgs = list((folder / "images").rglob("*.png"))
 check(len(pages) == 12 and (folder / "index.html").is_file(), f"a LEMON-style folder: {len(pages)} pages")
 check(len(imgs) == 14 and any("1 not in CHARM" in l for l in out),
       f"its images ({len(imgs)}), and the one CHARM lacks is said, not invented")
+big = [p for p in imgs if p.stat().st_size > 4096]
+check(big and all(charm.image_ext(p.read_bytes()) == "png" for p in big),
+      f"big images (overflow pages in pieces of their own) are written whole: {len(big)}")
+# the real 2013 Corolla (2026-12-05): 14 pieces of large images came one at a
+# time while the images were written, ~1 min each on CHARM's thin swarm
+start = next((i for i, l in enumerate(out) if "== CHARM: writing the images" in l), None)
+end = next((i for i, l in enumerate(out) if "images written" in l), None)
+single = [l for l in out[start:end] if "KB/s" in l] if start is not None and end else None
+check(single == [], "writing the images fetches nothing one piece at a time "
+      f"(their pieces come in batches first): {single if single is None else len(single)} fetches")
 mark = json.loads((folder / recycle.DOWNLOAD_MARK).read_text())
 check(mark["complete"] is True and mark["car"] == CAR[2], "the folder is marked as downloaded and complete")
 p1 = (folder / "pages" / "1.html").read_text(encoding="utf-8")

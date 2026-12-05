@@ -44,13 +44,15 @@ def enc(s: str) -> str:
     return quote(s, safe="")
 
 
-def png(seed: int) -> bytes:
-    """A 4x4 grey PNG, different for each seed."""
+def png(seed: int, pad: int = 0) -> bytes:
+    """A 4x4 grey PNG, different for each seed; `pad` bytes of comment make
+    it big enough for LMDB overflow pages, like CHARM's real diagrams."""
     raw = b"".join(b"\0" + bytes([(seed * 37 + i) % 256] * 4) for i in range(4))
     def chunk(t, d):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    text = chunk(b"tEXt", b"Comment\0" + b"x" * pad) if pad else b""
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 0, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+            + text + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
 # ---------------------------------------------------------------- LMDB writer
@@ -250,7 +252,9 @@ def build(out: Path) -> dict:
                 img_seq += 7
                 # filler cars share the image group, interleaved by id, as in CHARM
                 imgs.append(f"/SAMPLE/grp1/{img_seq}/")
-                images[imgs[-1].encode()] = png(img_seq)
+                # every third image is a big one: its data sits in overflow
+                # pages, in pieces of their own (sample pieces are one page)
+                images[imgs[-1].encode()] = png(img_seq, 6000 if img_seq % 3 == 0 else 0)
             path = ck + "".join(enc(s) + "/" for s in sec)
             akey = f"{num},{1000 + i * 13}".encode()
             pages[path.encode()] = akey

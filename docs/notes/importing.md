@@ -224,17 +224,38 @@ and a 64 MB-piece torrent can't hand over one vehicle. Images are
   spread over most of the file; whether a whole-file download is now
   worth it is the user's call.
 
-**One car from Operation CHARM** -- **built, tested, hidden** (2026-10-27,
-the user: hours per car on its swarm, "waiting an entire day isn't worth
-it"; `#impCharmBox` has `hidden`, the code and `tests/test_charm.py` stay).
-The real image run, a 2013 Toyota Corolla, stopped at the user's 1-hour
-limit: 41 of its 70 image pieces had arrived, enough for 84% of its
-images. **Every CHARM timing here (that run, the text-only run below,
-"hours per car") was taken under the upload-overhead throttle** described
-above for the LEMON torrent (fixed since 2026-12-05: the 4 KB/s cap
-counted the download's ACKs and requests). CHARM has not been timed
-since; its swarm had far fewer peers than LEMON's, so the LEMON speed-up
-says nothing certain about CHARM. Unhiding the card is the user's call. (The LEMON tab's "One car from Operation
+**One car from Operation CHARM** -- **shown again 2026-12-05** (hidden
+2026-10-27, the user: hours per car on its swarm, "waiting an entire day
+isn't worth it"). That October image run, a 2013 Toyota Corolla, stopped
+at the user's 1-hour limit with 41 of its 70 image pieces. **Every CHARM
+timing from before 2026-12-05 (that run, the text-only run below, "hours
+per car") was taken under the upload-overhead throttle** described above
+for the LEMON torrent (the 4 KB/s cap counted the download's ACKs and
+requests).
+
+**Re-timed 2026-12-05** on the user's Ubuntu server (libtorrent 2.0.12,
+the throttle fixed; the user: "this would be a huge win ... add a car you
+want from the site, nothing external needed"), the same 2013 Toyota
+Corolla L4-1.8L (2ZR-FE): plan ~15 min (86 pieces, 1.4 GB: the archive's
+index walked one piece at a time, then the car's text, 15.9 MB of HTML);
+its 70 image pieces (1.1 GB) in **9 min** in batches of 32; then 14 more
+pieces one at a time while the images were written, ~14 min; written,
+imported (9,907 pages, 9 s) and searchable. ~40 min in all, 578 MB kept,
+10 of 11,759 image references missing, 1.3 MB uploaded. CHARM's swarm
+had 0-18 peers (LEMON's 150), so the one-piece-at-a-time steps wait for
+peers more than for bandwidth. The 14 were big images whose overflow
+pages cross into the next piece (the plan counts only leaf pieces):
+`image_entries` + `overflow_pieces` now find them all first and fetch
+them in batches (`tests/test_charm.py`: the sample's big images, no
+one-piece fetch while writing). **Re-timed with that fix** (same car, a
+fresh work folder, one run, 08:17-08:50): find the car 4 min, its pages
+5 min, text 1 min, image index 9 min, 70 image pieces 10 min, then "21
+more pieces for the larger images" in one batch, 2.7 min; the 11,840
+images written in 10 s with no fetch at all; **33 min in all**, 578 MB
+kept. The one-piece-at-a-time walks (index, pages, image index: ~19 min)
+are now most of it.
+On Linux `install.sh` links the distro's `python3-libtorrent` into the
+venv (`windows-installer.md`). (The LEMON tab's "One car from Operation
 CHARM" card, 2026-10-27; the user chose one car at a time, text and images
 together, with a "Text only" choice when the images are large). CHARM
 (charm.li, 1982-2013) is where LEMON's data came from: the LEMON zip of the

@@ -178,6 +178,37 @@ def image_pieces(job: Job, keys: list[bytes]) -> set[int]:
     return job.need(every_key)
 
 
+def image_entries(job: Job, keys: list[bytes]) -> dict:
+    """Every image's leaf entry (None if CHARM lacks it), all keys in each
+    pass, so pieces the leaves missed come together, not one per image."""
+    c = job.charm
+
+    def every_key():
+        out, need = {}, set()
+        for k in keys:
+            try:
+                out[k] = c.images.get(k)
+            except Missing as m:
+                need.update(m.pieces)
+        if need:
+            raise Missing(need)
+        return out
+    return job.need(every_key)
+
+
+def overflow_pieces(job: Job, entries: dict) -> set[int]:
+    """The pieces of the big images' overflow pages. They sit beside their
+    leaf, but one that crosses into the next piece needs that piece too: the
+    real 2013 Corolla had 14 of those, fetched one at a time (~1 min each on
+    CHARM's thin swarm) before this asked for them together."""
+    c = job.charm
+    out: set[int] = set()
+    for e in entries.values():
+        if e is not None:
+            out |= c.images.value_pieces(e)
+    return out
+
+
 def doc_id_of(make: str, year: str, car: str) -> str:
     return _slug(f"{year}-{make}-{car}")
 
@@ -360,9 +391,18 @@ def run(a, job: Job, work: Path) -> int:
             job.swarm.fetch(todo_list[i:i + IMAGE_BATCH], job.progress, cancelled)
             log(f"pieces {min(i + IMAGE_BATCH, len(todo_list))}/{len(todo_list)}")
         job.store.have = job.swarm.have()
+        entries = image_entries(job, sorted(keys))
+        extra = sorted(overflow_pieces(job, entries) - job.swarm.have())
+        if extra:
+            log(f"== CHARM: {len(extra)} more pieces for the larger images")
+            for i in range(0, len(extra), IMAGE_BATCH):
+                job.swarm.fetch(extra[i:i + IMAGE_BATCH], job.progress, cancelled)
+            job.fetched += len(extra)
+            job.store.have = job.swarm.have()
+        log("== CHARM: writing the images")
         missing = 0
         for n, k in enumerate(sorted(keys)):
-            e = job.need(c.images.get, k)
+            e = entries.get(k)
             if e is None:
                 missing += 1
                 continue
