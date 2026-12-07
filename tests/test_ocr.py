@@ -16,7 +16,6 @@ from _paths import ROOT  # noqa: F401  (puts the repo and tools/ on sys.path)
 import contextlib
 import io
 import os
-import sqlite3
 import sys
 import tempfile
 from pathlib import Path
