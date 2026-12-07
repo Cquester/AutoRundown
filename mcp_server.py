@@ -437,10 +437,10 @@ def build_server(client: AppClient):
 # --- remote mode: a claude.ai custom connector ---------------------------------------
 #
 #   python mcp_server.py --new-token        token + connector settings -> ~/.autorundown
-#   python mcp_server.py --http             127.0.0.1:8790, path /mcp (loopback only)
-#   tailscale funnel --bg 8790              https://<pc>.<tailnet>.ts.net -> 8790
-#     (--https=8443 when 443 already serves tailnet-only things: Funnel opens
-#     the whole port, every path on it; --new-token --public-port 8443)
+#   python mcp_server.py --http             127.0.0.1:8795, path /mcp (loopback only)
+#   tailscale funnel --bg 8795              https://<pc>.<tailnet>.ts.net -> 8795
+#     (--https=10000 when 443 already serves tailnet-only things: Funnel opens
+#     the whole port, every path on it; --new-token --public-port 10000)
 #   python mcp_server.py --autostart on     start --http at sign-in (Windows);
 #     on Linux: packaging/linux/autorundown-connector.service (install.sh)
 #
@@ -456,7 +456,7 @@ def build_server(client: AppClient):
 # the secret path /mcp/<token> (connector set to "No sign in"). Anything
 # else is 401/404 before the MCP layer sees it.
 
-HTTP_PORT = 8790
+HTTP_PORT = 8795
 FUNNEL_PORTS = (443, 8443, 10000)   # the only ports Tailscale Funnel offers
 APP_PORT = 8756
 MCP_PATH = "/mcp"
@@ -644,7 +644,7 @@ def run_http(client: AppClient, port: int) -> None:
     extra = funnel_exposes(serve_status(), port)
     if extra:
         raise SystemExit("Tailscale Funnel also publishes " + ", ".join(extra) + ": move the "
-                         "connector to a Funnel port of its own (--https=8443) and turn "
+                         "connector to a Funnel port of its own (--https=10000) and turn "
                          "Funnel off there (tailscale serve status).")
     import uvicorn
     app = http_app(client, load_token(), public_host(), port)
@@ -661,7 +661,7 @@ def main() -> None:
     p.add_argument("--port", type=int, default=int(os.environ.get("AUTORUNDOWN_MCP_PORT",
                                                                   HTTP_PORT)))
     p.add_argument("--public-port", type=int, choices=FUNNEL_PORTS, default=443,
-                   help="with --new-token: the Funnel port claude.ai calls (8443 when "
+                   help="with --new-token: the Funnel port claude.ai calls (10000 when "
                         "443 already serves other things on the tailnet)")
     p.add_argument("--new-token", action="store_true",
                    help="make a new connector token; settings for claude.ai go to "

@@ -3,9 +3,9 @@
 # ~/.config/systemd/user/ with the checkout's path filled in, and enables it
 # only once ~/.autorundown/mcp_token exists (python mcp_server.py --new-token).
 #
-# It listens on 127.0.0.1:8790 only. Tailscale Funnel is the way in from
+# It listens on 127.0.0.1:8795 only. Tailscale Funnel is the way in from
 # claude.ai, on a Funnel port of its own:
-#     tailscale funnel --bg --https=8443 8790
+#     tailscale funnel --bg --https=10000 8795
 # Never Funnel the app's 8756 (the connector refuses to start if Serve/Funnel
 # points there, or if Funnel opens a port that carries anything else).
 [Unit]

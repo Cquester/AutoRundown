@@ -323,19 +323,22 @@ server now for this. Not cams-beast"), beside the app, as the systemd user
 service `autorundown-connector`. Funnel is allowed for that node
 (`funnel-ports` 443, 8443, 10000). Its 443 already serves tailnet-only
 pages (`/` 8787, `/audit` 8788, `/status` 8789), so **the connector uses
-Funnel port 8443**: `tailscale funnel --bg --https=8443 8790`, URL
-`https://ubuntuserver.<tailnet>.ts.net:8443/mcp`. Funnel opens a whole
+Funnel port 10000**: `tailscale funnel --bg --https=10000 8795`, URL
+`https://ubuntuserver.<tailnet>.ts.net:10000/mcp`. Funnel opens a whole
 host:port, every path Serve has on it, so Funnel on 443 there would have
-published those three pages too.
+published those three pages too. 8443 is out there as well: another
+program listens on 0.0.0.0:8443. The first local port, 8790, was taken by
+an nginx on 127.0.0.1 (another user's, 401 on everything), so the default
+is 8795.
 
 - `python mcp_server.py --http` serves the same 11 tools as Streamable HTTP
-  (stateless, JSON responses) on **127.0.0.1:8790**, path `/mcp`. Every
+  (stateless, JSON responses) on **127.0.0.1:8795**, path `/mcp`. Every
   fence above still holds: GET only, `ALLOWED` only, loopback app, no
   paths, never Ask.
 - Funnel's setting persists across reboots, in Tailscale's own Serve
   config. Changing it on Linux needs root or `tailscale set
   --operator=<user>`.
-- **The token.** `python mcp_server.py --new-token --public-port 8443`
+- **The token.** `python mcp_server.py --new-token --public-port 10000`
   writes 43 random characters to `~/.autorundown/mcp_token`. It writes what
   to type into claude.ai (both forms below, with the port) to
   `mcp_connector.txt` beside it, and prints neither.

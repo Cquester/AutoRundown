@@ -118,7 +118,7 @@ if [ -s "$HOME/.autorundown/mcp_token" ]; then
     "$REPO/.venv/bin/pip" install --quiet "mcp>=2.3,<3"
     systemctl --user enable autorundown-connector.service > /dev/null
     systemctl --user restart autorundown-connector.service
-    connector="on, 127.0.0.1:8790 (journalctl --user -u autorundown-connector)"
+    connector="on, 127.0.0.1:8795 (journalctl --user -u autorundown-connector)"
 fi
 
 sleep 2
