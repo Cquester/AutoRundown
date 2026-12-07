@@ -87,12 +87,29 @@ check("other Serve entries are not the app", mcp_server.proxies_to(
     {"Web": {"x:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:87560"}}}},
      "TCP": {"1": {"TCPForward": "127.0.0.1:8788"}}}, 8756) == [])
 
+live = {"AllowFunnel": {"srv.ts.net:8443": True, "srv.ts.net:443": False},
+        "Web": {"srv.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8790"}}},
+                "srv.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8787"},
+                                                "/audit": {"Proxy": "http://127.0.0.1:8788"}}}}}
+check("Funnel on the connector's own port: nothing else public",
+      mcp_server.funnel_exposes(live, 8790) == [])
+live["AllowFunnel"]["srv.ts.net:443"] = True
+check("Funnel on a port with other services: they are named",
+      mcp_server.funnel_exposes(live, 8790) == ["srv.ts.net:443/ -> http://127.0.0.1:8787",
+                                                "srv.ts.net:443/audit -> http://127.0.0.1:8788"])
+
 # --- the token file ---------------------------------------------------------------
 r = run("--new-token")
 tok = (tmp / "mcp_token").read_text(encoding="utf-8").strip()
 info = (tmp / "mcp_connector.txt").read_text(encoding="utf-8")
 check("--new-token writes a long token", r.returncode == 0 and len(tok) >= 40)
 check("the token is not printed", tok not in r.stdout + r.stderr)
+r8 = run("--new-token", "--public-port", "8443")
+check("--public-port 8443 is in the URL", f"https://{HOST}:8443/mcp/" in
+      (tmp / "mcp_connector.txt").read_text(encoding="utf-8"))
+r = run("--new-token")
+tok = (tmp / "mcp_token").read_text(encoding="utf-8").strip()
+info = (tmp / "mcp_connector.txt").read_text(encoding="utf-8")
 check("settings name the header and the secret URL",
       f"https://{HOST}/mcp\n" in info and f"Bearer {tok}" in info
       and f"https://{HOST}/mcp/{tok}" in info)
@@ -133,6 +150,8 @@ check("header token, foreign Host -> 421",
 check("secret path, foreign Host -> 421", post("/mcp/" + tok, {"host": "evil.com"}) == 421)
 check("header token -> 200", post("/mcp", AUTH) == 200)
 check("secret path -> 200", post("/mcp/" + tok, {"host": HOST}) == 200)
+check("Funnel port 8443 in the Host -> 200", post("/mcp/" + tok, {"host": HOST + ":8443"}) == 200)
+check("another port in the Host -> 421", post("/mcp/" + tok, {"host": HOST + ":8444"}) == 421)
 
 
 async def session(url, headers):

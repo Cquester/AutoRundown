@@ -169,8 +169,18 @@ def packaging() -> None:
           and "WorkingDirectory=/home/shop/AutoRundown" in filled, filled)
     check("... a user service (the VM belongs to the user), started with the user's session",
           "WantedBy=default.target" in unit and "User=" not in unit)
+    conn = (ROOT / "packaging" / "linux" / "autorundown-connector.service").read_text(
+        encoding="utf-8").replace("@REPO@", "/home/shop/AutoRundown")
+    check("the connector unit runs mcp_server.py --http from the venv, a user service",
+          "ExecStart=/home/shop/AutoRundown/.venv/bin/python mcp_server.py --http" in conn
+          and "WantedBy=default.target" in conn and "User=" not in conn, conn)
+    check("... and never names the app's port on its command line",
+          "8756" not in "".join(ln for ln in conn.splitlines() if ln.startswith("ExecStart")))
     script = ROOT / "packaging" / "linux" / "install.sh"
     text = script.read_text(encoding="utf-8")
+    check("install.sh enables the connector only once its token exists",
+          'if [ -s "$HOME/.autorundown/mcp_token" ]' in text
+          and "enable autorundown-connector.service" in text)
     check("install.sh fills in @REPO@ and never runs sudo itself",
           "s#@REPO@#$REPO#g" in text and not any(
               line.strip().startswith("sudo") for line in text.splitlines()))

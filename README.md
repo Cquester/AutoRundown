@@ -492,16 +492,22 @@ checkout; the installer does not ship it.
 claude.ai reaches a custom connector from Anthropic's servers, not from
 your phone, so the connector needs a public HTTPS address. Tailscale
 Funnel gives one, and it publishes **only the connector's port (8790),
-never the app**. Every request must carry a long random token. On the PC
-that runs the app, from the source checkout:
+never the app**. Every request must carry a long random token. On a Linux
+server set up with `packaging/linux/install.sh`:
 
 ```bash
-pip install -r requirements-dev.txt
-python mcp_server.py --new-token       # writes ~/.autorundown/mcp_connector.txt
-python mcp_server.py --autostart on    # start it at sign-in (Windows)
-python mcp_server.py --http            # or start it now (127.0.0.1:8790)
-tailscale funnel --bg 8790             # https://<this PC>.<tailnet>.ts.net
+cd ~/AutoRundown
+.venv/bin/python mcp_server.py --new-token --public-port 8443   # writes ~/.autorundown/mcp_connector.txt
+bash packaging/linux/install.sh                    # starts autorundown-connector (127.0.0.1:8790)
+tailscale funnel --bg --https=8443 8790            # https://<server>.<tailnet>.ts.net:8443
 ```
+
+Funnel opens a whole port. If 443 already serves other pages on your
+tailnet, give the connector a Funnel port of its own (8443 or 10000), as
+above; the connector refuses to start if Funnel would publish anything
+besides itself. On Windows, use `pip install -r requirements-dev.txt`,
+`python mcp_server.py --new-token`, `--autostart on` (start at sign-in) and
+`tailscale funnel --bg 8790`.
 
 Then, in claude.ai, go to Settings > Connectors > Add custom connector and
 copy the values from `mcp_connector.txt`. If the dialog has Request

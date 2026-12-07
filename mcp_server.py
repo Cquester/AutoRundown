@@ -439,7 +439,10 @@ def build_server(client: AppClient):
 #   python mcp_server.py --new-token        token + connector settings -> ~/.autorundown
 #   python mcp_server.py --http             127.0.0.1:8790, path /mcp (loopback only)
 #   tailscale funnel --bg 8790              https://<pc>.<tailnet>.ts.net -> 8790
-#   python mcp_server.py --autostart on     start --http at sign-in (Windows)
+#     (--https=8443 when 443 already serves tailnet-only things: Funnel opens
+#     the whole port, every path on it; --new-token --public-port 8443)
+#   python mcp_server.py --autostart on     start --http at sign-in (Windows);
+#     on Linux: packaging/linux/autorundown-connector.service (install.sh)
 #
 # claude.ai calls a connector from Anthropic's cloud, not from the user's
 # devices, so a tailnet-only name can't be reached: Funnel publishes this
@@ -454,6 +457,7 @@ def build_server(client: AppClient):
 # else is 401/404 before the MCP layer sees it.
 
 HTTP_PORT = 8790
+FUNNEL_PORTS = (443, 8443, 10000)   # the only ports Tailscale Funnel offers
 APP_PORT = 8756
 MCP_PATH = "/mcp"
 MIN_TOKEN = 32
@@ -490,7 +494,7 @@ def public_host() -> str | None:
     return next((n for n in tailnet.ask() if "." in n), None)
 
 
-def new_token() -> str:
+def new_token(public_port: int = 443) -> str:
     """A fresh token in ~/.autorundown/mcp_token, and what to type into
     claude.ai in mcp_connector.txt beside it. Nothing secret is printed."""
     import secrets
@@ -498,6 +502,8 @@ def new_token() -> str:
     make_private_dir(home())
     tok = secrets.token_urlsafe(32)
     host = public_host() or "<this PC>.<tailnet>.ts.net"
+    if public_port != 443:
+        host = f"{host}:{public_port}"
     for path, text in (
             (token_file(), tok + "\n"),
             (home() / "mcp_connector.txt",
@@ -536,6 +542,20 @@ def proxies_to(status: dict, port: int) -> list[str]:
                 walk(v)
     walk(status)
     return hit
+
+
+def funnel_exposes(status: dict, port: int) -> list[str]:
+    """Handlers that Funnel puts on the internet besides this connector:
+    Funnel opens a whole host:port, every path Serve has on it."""
+    out = []
+    for hp, on in (status.get("AllowFunnel") or {}).items():
+        if not on:
+            continue
+        for path, h in ((status.get("Web") or {}).get(hp) or {}).get("Handlers", {}).items():
+            target = (h or {}).get("Proxy") or (h or {}).get("Path") or (h or {}).get("Text") or "?"
+            if not re.fullmatch(rf"(https?://)?(127\.0\.0\.1|localhost):{port}/?", str(target)):
+                out.append(f"{hp}{path} -> {target}")
+    return out
 
 
 def serve_status() -> dict:
@@ -592,7 +612,7 @@ def http_app(client: AppClient, token: str, host: str | None, port: int):
         raise SystemExit(f"the connector token must be at least {MIN_TOKEN} characters")
     hosts = [f"127.0.0.1:{port}", f"localhost:{port}"]
     if host:
-        hosts += [host, f"{host}:443"]
+        hosts += [host] + [f"{host}:{n}" for n in FUNNEL_PORTS]
     app = build_server(client).streamable_http_app(
         stateless_http=True, json_response=True,
         transport_security=TransportSecuritySettings(
@@ -621,6 +641,11 @@ def run_http(client: AppClient, port: int) -> None:
         raise SystemExit(f"Tailscale Serve/Funnel points at the app ({', '.join(bad)}): "
                          "that makes every request loopback admin. Remove it "
                          f"(tailscale serve status), then start again.")
+    extra = funnel_exposes(serve_status(), port)
+    if extra:
+        raise SystemExit("Tailscale Funnel also publishes " + ", ".join(extra) + ": move the "
+                         "connector to a Funnel port of its own (--https=8443) and turn "
+                         "Funnel off there (tailscale serve status).")
     import uvicorn
     app = http_app(client, load_token(), public_host(), port)
     # loopback only: Funnel (on this PC) is the one way in from outside
@@ -635,6 +660,9 @@ def main() -> None:
                         "behind Tailscale Funnel) instead of stdio")
     p.add_argument("--port", type=int, default=int(os.environ.get("AUTORUNDOWN_MCP_PORT",
                                                                   HTTP_PORT)))
+    p.add_argument("--public-port", type=int, choices=FUNNEL_PORTS, default=443,
+                   help="with --new-token: the Funnel port claude.ai calls (8443 when "
+                        "443 already serves other things on the tailnet)")
     p.add_argument("--new-token", action="store_true",
                    help="make a new connector token; settings for claude.ai go to "
                         "~/.autorundown/mcp_connector.txt (the old token stops working)")
@@ -642,7 +670,7 @@ def main() -> None:
                    help="start --http at sign-in (Windows Startup folder)")
     a = p.parse_args()
     if a.new_token:
-        print(f"New token. claude.ai settings: {new_token()}")
+        print(f"New token. claude.ai settings: {new_token(a.public_port)}")
         return
     if a.autostart:
         set_autostart(a.autostart == "on")

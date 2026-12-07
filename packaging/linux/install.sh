@@ -109,6 +109,18 @@ systemctl --user daemon-reload
 systemctl --user enable autorundown.service > /dev/null
 systemctl --user restart autorundown.service
 
+# the claude.ai connector: only once its token exists (mcp_server.py --new-token)
+connector="off -- see README, \"From claude.ai\""
+sed "s#@REPO@#$REPO#g" "$REPO/packaging/linux/autorundown-connector.service" \
+    > "$UNIT_DIR/autorundown-connector.service"
+systemctl --user daemon-reload
+if [ -s "$HOME/.autorundown/mcp_token" ]; then
+    "$REPO/.venv/bin/pip" install --quiet "mcp>=2.3,<3"
+    systemctl --user enable autorundown-connector.service > /dev/null
+    systemctl --user restart autorundown-connector.service
+    connector="on, 127.0.0.1:8790 (journalctl --user -u autorundown-connector)"
+fi
+
 sleep 2
 systemctl --user --no-pager --lines=0 status autorundown.service || true
 cat << EOF
@@ -120,5 +132,6 @@ AutoRundown runs on port 8756.
   Phones on the shop network: http://$(hostname -I 2> /dev/null | awk '{print $1}'):8756
       (allow it through the firewall if one is on: sudo ufw allow 8756/tcp)
   Log:     journalctl --user -u autorundown -f
+  claude.ai connector: $connector
   Update:  git pull, then run this script again
 EOF

@@ -314,21 +314,33 @@ and it is fenced in by its own code:
 claude.ai calls a custom connector **from Anthropic's cloud**, not from the
 user's phone or browser. So a tailnet-only address (100.x, or `*.ts.net`
 without Funnel) can't be reached from there. Tailscale **Funnel** publishes
-one port of this PC on the internet over HTTPS at
-`https://<pc>.<tailnet>.ts.net` (443), and that port is the connector's,
-never the app's.
+one port of the server on the internet over HTTPS at
+`https://<host>.<tailnet>.ts.net:<port>`. That port is the connector's,
+never the app's, and nothing else of the tailnet is reachable through it.
+
+**It runs on ubuntuserver** (the user, 2026-12-06: "We are using the ubuntu
+server now for this. Not cams-beast"), beside the app, as the systemd user
+service `autorundown-connector`. Funnel is allowed for that node
+(`funnel-ports` 443, 8443, 10000). Its 443 already serves tailnet-only
+pages (`/` 8787, `/audit` 8788, `/status` 8789), so **the connector uses
+Funnel port 8443**: `tailscale funnel --bg --https=8443 8790`, URL
+`https://ubuntuserver.<tailnet>.ts.net:8443/mcp`. Funnel opens a whole
+host:port, every path Serve has on it, so Funnel on 443 there would have
+published those three pages too.
 
 - `python mcp_server.py --http` serves the same 11 tools as Streamable HTTP
   (stateless, JSON responses) on **127.0.0.1:8790**, path `/mcp`. Every
   fence above still holds: GET only, `ALLOWED` only, loopback app, no
   paths, never Ask.
-- `tailscale funnel --bg 8790` maps public 443 to it. It persists across
-  reboots, in Tailscale's own Serve config.
-- **The token.** `python mcp_server.py --new-token` writes 43 random
-  characters to `~/.autorundown/mcp_token`. It writes what to type into
-  claude.ai (both forms below) to `mcp_connector.txt` beside it, and prints
-  neither. `AUTORUNDOWN_MCP_TOKEN` overrides the file, and it won't start
-  without a token of 32+ characters. A request is let in only:
+- Funnel's setting persists across reboots, in Tailscale's own Serve
+  config. Changing it on Linux needs root or `tailscale set
+  --operator=<user>`.
+- **The token.** `python mcp_server.py --new-token --public-port 8443`
+  writes 43 random characters to `~/.autorundown/mcp_token`. It writes what
+  to type into claude.ai (both forms below, with the port) to
+  `mcp_connector.txt` beside it, and prints neither.
+  `AUTORUNDOWN_MCP_TOKEN` overrides the file, and it won't start without a
+  token of 32+ characters. A request is let in only:
   - on `/mcp` with `Authorization: Bearer <token>` (claude.ai: Add custom
     connector > Request headers, which is beta and not on every account), or
   - on `/mcp/<token>` (the "No sign in" form, for an account with no headers
@@ -337,35 +349,44 @@ never the app's.
   Anything else gets 401 (`/mcp`) or 404 (any other path, or a wrong
   secret path), before the MCP layer. The token is compared in constant
   time and never read from a query string. A new token voids the old one
-  once `--http` restarts. No OAuth: one shop, one owner, and claude.ai
-  accepts either form. Add OAuth only if several people need their own
-  connector sign-in.
-- **The Host** must be loopback or this PC's own MagicDNS name, asked from
-  Tailscale (`tailnet.ask()`, never a pattern; `AUTORUNDOWN_MCP_PUBLIC_HOST`
-  overrides it). Otherwise MCP's DNS-rebinding check answers 421. Origin,
-  when sent, must be claude.ai / claude.com.
-- **Never the app on Funnel or Serve.** `--http` reads `tailscale serve
-  status --json` at start and refuses to run while any handler proxies or
-  forwards to :8756 (`proxies_to`). It also refuses a port made of 8756's
-  digits (8756, 8765, ...), so the old plan's 8765 is out: one typo there,
-  `tailscale funnel 8756`, would publish the app as loopback admin. Other
-  Serve entries on the PC (8443 -> 8788, tailnet-only) are someone else's.
-  Leave them alone, and never `tailscale funnel reset`.
+  once the service restarts. No OAuth: one shop, one owner, and claude.ai
+  accepts either form. Add OAuth (or per-customer tokens mapped to app
+  accounts) only if other people get their own access.
+- **The Host** must be loopback or the machine's own MagicDNS name, on one
+  of Funnel's ports. The name is asked from Tailscale (`tailnet.ask()`,
+  never a pattern); `AUTORUNDOWN_MCP_PUBLIC_HOST` overrides it. Anything
+  else gets MCP's DNS-rebinding answer, 421. Origin, when sent, must be
+  claude.ai / claude.com.
+- **Never the app on Funnel or Serve, and nothing else on the connector's
+  Funnel port.** At start, `--http` reads `tailscale serve status --json`
+  and refuses to run:
+  - while any handler proxies or forwards to :8756 (`proxies_to`);
+  - while Funnel is on for a host:port that carries any handler other than
+    the connector (`funnel_exposes`; it names them);
+  - on a port made of 8756's digits (8756, 8765, ...). The first draft's
+    8765 was one typo, `tailscale funnel 8756`, from publishing the app as
+    loopback admin.
+
+  Leave other Serve entries alone, and never `tailscale funnel reset`.
 - **What the token opens:** all 11 read tools, History included. Because
   loopback is admin, that is every mechanic's stored questions, not only
   the owner's. It does not open Ask, spend, settings, keys or imports.
-- **Start at sign-in:** `python mcp_server.py --autostart on` puts
-  "AutoRundown connector.lnk" in the Startup folder (the same mechanism as
-  the app's, `autostart.set_enabled(name=…)`). It runs `pythonw
-  mcp_server.py --http` from the repo checkout and logs to
-  `~/.autorundown/logs/mcp_connector.log`. It is not in the MSI (`mcp` is a
-  dev requirement), so it runs from a checkout with `requirements-dev.txt`.
-  The app must be running too: the tools ask it.
-- **This PC, not ubuntuserver.** The user's Tailscale is on this PC, which
-  runs the installed app at sign-in, and Funnel is allowed for this node
-  (`funnel-ports` 443, 8443, 10000). On the server it would be the same
-  commands plus a systemd unit, which is not built.
+- **Starting it.**
+  - Linux: `packaging/linux/autorundown-connector.service`. `install.sh`
+    puts it in place, and enables and restarts it only once
+    `~/.autorundown/mcp_token` exists (it also pip-installs `mcp`, which is
+    not in `requirements.txt`). A refusal exits 1 and is not restarted
+    (`RestartPreventExitStatus`). Log:
+    `journalctl --user -u autorundown-connector`.
+  - Windows: `python mcp_server.py --autostart on` puts "AutoRundown
+    connector.lnk" in the Startup folder (`autostart.set_enabled(name=…)`).
+    It runs `pythonw mcp_server.py --http` and logs to
+    `~/.autorundown/logs/mcp_connector.log`.
+
+  It is not in the MSI. The app must be running too, because the tools ask
+  it.
 
 Tests: `tests/test_mcp_server.py`, `tests/test_mcp_http.py` (both ways in,
-401/404/421, no token / the app's port / Serve-to-app refused, the token
-file, no token printed).
+401/404/421, Funnel ports in the Host, no token / the app's port /
+Serve-to-app / Funnel exposing other handlers refused, the token file, no
+token printed), `tests/test_linux_server.py` (the connector unit).

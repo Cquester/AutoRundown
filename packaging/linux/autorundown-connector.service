@@ -1,0 +1,27 @@
+# The claude.ai custom connector (mcp_server.py --http) as a systemd *user*
+# service beside autorundown.service. install.sh puts it in
+# ~/.config/systemd/user/ with the checkout's path filled in, and enables it
+# only once ~/.autorundown/mcp_token exists (python mcp_server.py --new-token).
+#
+# It listens on 127.0.0.1:8790 only. Tailscale Funnel is the way in from
+# claude.ai, on a Funnel port of its own:
+#     tailscale funnel --bg --https=8443 8790
+# Never Funnel the app's 8756 (the connector refuses to start if Serve/Funnel
+# points there, or if Funnel opens a port that carries anything else).
+[Unit]
+Description=AutoRundown connector for claude.ai (read-only MCP)
+After=network-online.target autorundown.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO@
+ExecStart=@REPO@/.venv/bin/python mcp_server.py --http
+Restart=on-failure
+RestartSec=10
+# a refusal (no token, Funnel on the app) is a config problem: don't loop on it
+RestartPreventExitStatus=1
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
