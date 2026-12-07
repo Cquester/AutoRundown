@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pydantic import BaseModel, Field
 
 from . import providers, validity
+from .ocr_text import strip_ocr
 from .providers import ApiUnavailable, NoApiKey  # noqa: F401  (callers catch query.X)
 from .search import as_ids, get_page, multi_search, scope_ids
 
@@ -611,7 +612,8 @@ def format_passages(passages: list[dict], max_chars: int = 60000) -> str:
             header += "\ncited earlier in this conversation"
         if p.get("applicability") != "this_vehicle":
             header += "\nWARNING: this page documents a different variant/trim"
-        block = f"{header}\n---\n{strip_link_marks(p['body'])}"
+        # OCR lines find a page; they are never a source (ocr_text.py)
+        block = f"{header}\n---\n{strip_link_marks(strip_ocr(p['body']))}"
         if total + len(block) > max_chars:
             break
         blocks.append(block)
@@ -713,7 +715,8 @@ def _check_part_numbers(answer: AnswerModel, passages: list[dict]) -> list[str]:
     text: dict[str, str] = {}
     for p in passages:
         page = str(p["page_no"])
-        text[page] = text.get(page, "") + _re.sub(r"\s+", "", p.get("body") or "").upper()
+        # a number only machine-read off a scan (ocr_text.py) vouches for nothing
+        text[page] = text.get(page, "") + _re.sub(r"\s+", "", strip_ocr(p.get("body") or "")).upper()
 
     def on(number: str, pages) -> bool:
         compact = _re.sub(r"\s+", "", number).upper()

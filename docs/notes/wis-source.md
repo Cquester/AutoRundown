@@ -359,6 +359,47 @@ showed 67-220 but not 67-200 -- fifth in the W201 bucket by a hair of BM25
   misses 67-200; "67-200" finds it once the job numbers are in.
   Tests: `tests/test_job_numbers.py`.
 
+**Scanned pages: OCR lines to find them, `read_figure` to read them
+(2026-12-07).** The user, diagnosing a 1986 190 E 2.3-16's A/C: 83-500
+(49008839, the A/C function description) "is 26 diagrams and zero text, so
+it's useless right now", and asked for OCR at index time plus the pictures
+for Claude. **This reverses "no OCR" for these scans** (CLAUDE.md, "Decisions
+already made"), at the user's request.
+- *Where it runs*: offline, by hand, like the extractor -- never in the app
+  or the MSI. `tools/wis_ocr.py run --index ... --doc-id ...` reads each
+  raster figure of those manuals' pages (never the SVG wiring diagrams,
+  whose labels are already text) into `ocr.sqlite` next to the corpus's
+  `images/` (resumable, one figure at a time with a pause: this PC crashed
+  under long heavy I/O). `apply` puts the text into the pages through
+  `index.add_page`, like `wis_job_numbers.py`; dry run without `--apply`.
+  Engine: Tesseract (`--psm 11`, sparse text) or RapidOCR, whichever is
+  installed; figures are enlarged to ~2000 px first (the W201 scans are
+  1-bit, 1033 x 1461). Neither engine is a dependency. `ocr.sqlite` is
+  Mercedes text: never committed. Copy it to another machine's corpus to
+  apply it there without reading again.
+- *Never a source*: every OCR line starts `OCR: ` (`ocr_text.py`; a chunk
+  boundary falls on a line, so no fragment loses the mark). The answer
+  model's passages (`format_passages`), the part-number check
+  (`_check_part_numbers`: a number only OCR read vouches for nothing) and
+  the Torque/Capacities tabs (`value_lines`) leave them out; the page view
+  hides them. They only make a page findable ("S31/1", "compressor
+  cut-out"). Claude through the MCP server sees them, marked, and its
+  instructions say to check a value against the figure.
+- *Not run yet* (2026-12-07): no engine on this PC or the server, and the
+  install was not approved. Untried: how well either reads the 1-bit
+  scans, and `eval_wis.py` after applying (the extra tokens move BM25).
+  Run `eval_wis.py` after `apply`; no `KNOWN_BAD` ceiling may rise.
+- *The W201's wiring diagrams are not in WIS.* 83-506 (49008736, "Wiring
+  diagrams, Model 201 with air conditioning system") says only "can be
+  found in the appropriate volume" -- the separate Electrical
+  Troubleshooting Manual. None of the 22,235 diagram documents in
+  `wis_links.sqlite` names N6, S31/1, B10/6 or N19 together, and no record
+  filed under model 201 is a modern wiring diagram. The Tempmatic (USA)
+  wiring diagrams on 83-028 (49008503, figures 1-4) are for 201.024 and
+  201.122 **up to model year 84**; 1985 on (the 2.3-16) is in the ETM.
+  So 83-506 gets no cross-reference: there is no page to point to.
+  Operation CHARM's US data may hold them (a download: the user's call).
+
 **"Original layout": the document redrawn from WIS's own page layout.** The
 user found the reading view "bunched up" next to WIS. WIS pages get a
 Reading view / Original layout toggle (`viewToggle()` in `index.html`,

@@ -308,6 +308,17 @@ and it is fenced in by its own code:
   essentials, so change the two together.
 - `_verify_citations` runs only inside Ask; Claude's own answers here are
   checked by nobody. `INSTRUCTIONS` give it the answer rules.
+- **`read_figure` sends a page's picture** (2026-12-07, the user: a scanned
+  W201 page "is 26 diagrams and zero text, so it's useless right now"). It
+  reads `/api/page` first and serves only a figure that page lists, then
+  the picture from `/api/image` (`IMAGE_ROUTE`, outside `ALLOWED`: only
+  `AppClient.get_image` may ask it, each part of the name a checked
+  segment). Pillow cuts an optional region (fractions of the figure) and
+  scales the long edge to `max_px` (default 1600, at most 2400; a small
+  region up to 4x), greyscale PNG, returned as an MCP image block after a
+  JSON text block. A bad figure or region is refused before any picture is
+  asked for. An SVG (a WIS wiring diagram) gets a note instead: its codes
+  are already text. Pillow is in requirements-dev and `install.sh`.
 
 ### The claude.ai custom connector (2026-12-06, the user: "the same tools as a claude.ai custom connector, through Tailscale")
 
@@ -355,7 +366,7 @@ its Serve/Funnel setup forwards. Setting it up (once, as the user; no sudo):
 8795`. The first local port, 8790, is an nginx of another user's on that
 server, so the default is 8795.
 
-- `python mcp_server.py --http` serves the same 11 tools as Streamable HTTP
+- `python mcp_server.py --http` serves the same 12 tools as Streamable HTTP
   (stateless, JSON responses) on **127.0.0.1:8795**, path `/mcp`. Every
   fence above still holds: GET only, `ALLOWED` only, loopback app, no
   paths, never Ask.

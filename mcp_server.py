@@ -31,13 +31,20 @@ LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 ALLOWED = ("/api/vehicles", "/api/search", "/api/page", "/api/manual/contents",
            "/api/values", "/api/fluids", "/api/wis/oil", "/api/wis/labour",
            "/api/wis/service", "/api/wis/bulletins", "/api/history")
+# the one route that answers with bytes, not JSON: a picture of a page
+# read_figure has just checked lists it (the app serves pictures only)
+IMAGE_ROUTE = "/api/image"
 MAX_CARS = 20
 MAX_TEXT = 40_000      # a page's text sent to Claude, characters
-SERVER_VERSION = "1.1.0"   # this MCP server's own version (not the app's)
+MAX_IMAGE = 25_000_000  # bytes of one picture read from the app
+FIGURE_PX = 1600       # long edge of a figure sent to Claude, by default
+MAX_FIGURE_PX = 2400
+SERVER_VERSION = "1.2.0"   # this MCP server's own version (not the app's)
 TITLES = {
     "find_vehicle": "Find a vehicle",
     "search_manual": "Search the manuals",
     "read_page": "Read a manual page",
+    "read_figure": "Look at a figure on a page",
     "manual_contents": "Manual contents",
     "job_values": "Torque and capacity values for a job",
     "fluids": "Fluids and capacities",
@@ -70,6 +77,11 @@ Rules, the same ones the app's own answers follow:
 - Never convert units; give the value as printed. Different units for the
   same fastener are one spec written twice, not a conflict.
 - A part number must be one printed on a page you cite.
+- Many older WIS pages are scans or diagrams: read_page then shows
+  "[diagram: ...]" markers. Look at them with read_figure (zoom into a
+  region to read small labels and terminal numbers). Text marked
+  "Scanned text (OCR)" was machine-read: use it to find a page, then check
+  any value against the figure before giving it.
 """
 
 
@@ -248,11 +260,29 @@ class AppClient:
 
     def get(self, route: str, *segments: Any, **params: Any) -> Any:
         """GET `route` (one of ALLOWED) + `segments`, each checked and quoted."""
+        status, reason, body = self._get(route, ALLOWED, segments, params)
+        try:
+            return _strip_paths(json.loads(body.decode("utf-8")))
+        except ValueError:
+            raise AppError(f"AutoRundown sent something that isn't JSON for {route}") from None
+
+    def get_image(self, doc_id: str, name: str) -> bytes:
+        """A picture's bytes from IMAGE_ROUTE. `name` is the page's own
+        relative image name ("5/411712.png"); each part is one checked segment."""
+        parts = name.split("/")
+        if not 1 <= len(parts) <= 6:
+            raise AppError(f"not a figure name: {name!r}")
+        _, _, body = self._get(IMAGE_ROUTE, (IMAGE_ROUTE,), [doc_id, *parts], {})
+        if len(body) > MAX_IMAGE:
+            raise AppError("that figure is too large to send")
+        return body
+
+    def _get(self, route: str, allowed: tuple[str, ...], segments, params) -> tuple[int, str, bytes]:
         import time
-        if route not in ALLOWED:
+        if route not in allowed:
             raise AppError(f"not a route this server may use: {route}")
         path = "/".join([route] + [_segment(x) for x in segments])
-        if not _allowed(path):
+        if not any(path == a or path.startswith(a + "/") for a in allowed):
             raise AppError(f"not a route this server may use: {path}")
         q = [(k, str(v).lower() if isinstance(v, bool) else str(v))
              for k, vals in params.items() if vals is not None
@@ -284,10 +314,7 @@ class AppClient:
             except (ValueError, AttributeError):
                 detail = None
             raise AppError(f"AutoRundown said {status}: {detail or reason}")
-        try:
-            return _strip_paths(json.loads(body.decode("utf-8")))
-        except ValueError:
-            raise AppError(f"AutoRundown sent something that isn't JSON for {route}") from None
+        return status, reason, body
 
 
 # --- finding a car -----------------------------------------------------------
@@ -476,7 +503,101 @@ def read_page(client: AppClient, doc_id: str, page_no: str) -> dict:
     out["text"] = text[:MAX_TEXT] + ("\n[... page cut short]" if len(text) > MAX_TEXT else "")
     if p.get("images"):
         out["figures"] = len(p["images"])
+        out["figure_names"] = p["images"][:200]
     return out
+
+
+class Figure:
+    """read_figure's answer: what Claude reads about it, and the picture."""
+
+    def __init__(self, info: dict, png: bytes | None):
+        self.info, self.png = info, png
+
+
+def _region(region: list[float] | None) -> tuple[float, float, float, float] | None:
+    if not region:
+        return None
+    try:
+        x0, y0, x1, y1 = (float(v) for v in region)
+    except (TypeError, ValueError):
+        raise AppError("region is [left, top, right, bottom], each 0..1 of the figure") from None
+    x0, x1 = sorted((min(max(x0, 0.0), 1.0), min(max(x1, 0.0), 1.0)))
+    y0, y1 = sorted((min(max(y0, 0.0), 1.0), min(max(y1, 0.0), 1.0)))
+    if x1 - x0 < 0.02 or y1 - y0 < 0.02:
+        raise AppError("region is too small (at least 0.02 of the figure each way)")
+    return x0, y0, x1, y1
+
+
+def render_figure(raw: bytes, region=None, max_px: int = FIGURE_PX) -> tuple[bytes, dict]:
+    """The picture as a greyscale PNG: cut to `region` (fractions), its long
+    edge scaled to `max_px` -- down for a big scan, up (at most 4x) for a
+    small region, so small print stays readable."""
+    import io
+    from PIL import Image, ImageOps
+    Image.MAX_IMAGE_PIXELS = 120_000_000     # a WIS wiring diagram is big, not a bomb
+    with Image.open(io.BytesIO(raw)) as im:
+        im.load()
+        w, h = im.size
+        g = ImageOps.grayscale(im.convert("RGBA").convert("RGB") if im.mode in ("P", "RGBA", "LA")
+                               else im)
+    box = (0, 0, w, h)
+    if region:
+        x0, y0, x1, y1 = region
+        box = (int(x0 * w), int(y0 * h), max(int(x1 * w), int(x0 * w) + 1),
+               max(int(y1 * h), int(y0 * h) + 1))
+        g = g.crop(box)
+    cw, ch = g.size
+    scale = min(max_px / max(cw, ch), 4.0)
+    if abs(scale - 1) > 0.01:
+        g = g.resize((max(1, round(cw * scale)), max(1, round(ch * scale))), Image.LANCZOS)
+    buf = io.BytesIO()
+    g.save(buf, "PNG", optimize=True)
+    return buf.getvalue(), {"size": [w, h], "shown": list(g.size),
+                            "box": list(box), "scale": round(scale, 2)}
+
+
+def read_figure(client: AppClient, doc_id: str, page_no: str, figure: str = "1",
+                region: list[float] | None = None, max_px: int = FIGURE_PX) -> Figure:
+    p = client.get("/api/page", doc_id, page_no)
+    names = p.get("images") or []
+    if not names:
+        raise AppError(f"page {page_no} has no figures")
+    f = str(figure).strip()
+    if f.isdigit():
+        i = int(f)
+        if not 1 <= i <= len(names):
+            raise AppError(f"page {page_no} has {len(names)} figures; figure is 1..{len(names)} "
+                           "or one of figure_names")
+        name = names[i - 1]
+    elif f in names:
+        name = f
+    else:
+        raise AppError(f"{f!r} is not a figure on page {page_no}: pass 1..{len(names)} "
+                       "or a name from read_page's figure_names")
+    info = {"page_no": p.get("page_no", page_no), "title": p.get("title"), "figure": name,
+            "index": names.index(name) + 1, "of": len(names)}
+    if name.lower().endswith(".svg"):
+        info["note"] = ("This figure is a vector drawing (a wiring diagram); its component "
+                        "codes are on the page's 'Diagram labels' line and in `diagram`.")
+        return Figure(info, None)
+    box = _region(region)            # a bad region is refused before any picture is asked for
+    try:
+        max_px = max(400, min(int(max_px), MAX_FIGURE_PX))
+    except (TypeError, ValueError):
+        raise AppError("max_px is a number of pixels (400-2400)") from None
+    raw = client.get_image(doc_id, name)
+    try:
+        png, meta = render_figure(raw, box, max_px)
+    except ImportError:
+        raise AppError("Pillow isn't installed for this server (pip install pillow)") from None
+    except AppError:
+        raise
+    except Exception as e:      # a picture Pillow can't read
+        raise AppError(f"can't read figure {name}: {type(e).__name__}") from None
+    info.update(meta)
+    if meta["shown"][0] < meta["size"][0] * 0.6 and not region:
+        info["hint"] = "Small print? Pass region=[left, top, right, bottom] (0..1) to zoom in."
+    return Figure(info, png)
 
 
 def manual_contents(client: AppClient, doc_id: str, variant: int | None = None,
@@ -550,10 +671,12 @@ def build_server(client: AppClient):
     # up the shop's app (each call waits for a slot, then gives up)
     slots = threading.BoundedSemaphore(BUSY_CALLS)
 
+    from mcp.server.mcpserver import Image
+
     def tool(fn):
-        def run(*a, **k) -> str:
+        def run(*a, **k):
             # one JSON text block per call (a list would come back as one
-            # block per item)
+            # block per item); a figure adds its picture after that block
             if not slots.acquire(timeout=BUSY_WAIT):
                 out = {"error": "AutoRundown is busy with other lookups -- try again shortly."}
             else:
@@ -563,14 +686,17 @@ def build_server(client: AppClient):
                     out = {"error": str(e)}
                 finally:
                     slots.release()
+            if isinstance(out, Figure):
+                text = json.dumps(out.info, ensure_ascii=False, separators=(",", ":"))
+                return [text, Image(data=out.png, format="png")] if out.png else text
             return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
         run.__name__, run.__doc__ = fn.__name__, fn.__doc__
         import inspect
         sig = inspect.signature(fn)
         run.__signature__ = sig.replace(parameters=list(sig.parameters.values())[1:],
-                                        return_annotation=str)
-        run.__annotations__ = {**{k: v for k, v in fn.__annotations__.items()
-                                  if k not in ("client", "return")}, "return": str}
+                                        return_annotation=inspect.Signature.empty)
+        run.__annotations__ = {k: v for k, v in fn.__annotations__.items()
+                               if k not in ("client", "return")}
         # every tool is a lookup: reads only, changes nothing, the same
         # question gives the same answer, and it asks only this shop's app
         title = TITLES[fn.__name__]
@@ -592,7 +718,15 @@ def build_server(client: AppClient):
         "shop words are translated too. doc_id, variant, engine, market: from find_vehicle. "
         "Returns page_no + title per hit; open a hit with read_page(the car's doc_id, page_no).")
     read_page.__doc__ = ("A manual page's full text, its links and cross-references "
-                         "(page numbers you can read next). Cite doc_id + page_no.")
+                         "(page numbers you can read next). Cite doc_id + page_no. "
+                         "`figure_names` lists its pictures: open them with read_figure.")
+    read_figure.__doc__ = (
+        "Look at a figure of a manual page as an image: a scanned page, a wiring or vacuum "
+        "diagram, a component photo. figure: its number on the page (1 = first, as in "
+        "read_page's figure_names) or its name. region: [left, top, right, bottom] as "
+        "fractions 0..1 of the figure, to zoom in on small print (terminal numbers, wire "
+        "colours, legends); max_px: long edge of the image sent (400-2400, default 1600). "
+        "Cite the page (doc_id + page_no) for anything read from it.")
     manual_contents.__doc__ = ("The car's manual as a table of contents, one level at a time: "
                                "pass the section names so far in `path` to go down.")
     job_values.__doc__ = ("The torque (kind='torque') or capacity (kind='capacity') values of a "
@@ -608,7 +742,8 @@ def build_server(client: AppClient):
     history.__doc__ = "Questions asked in the app before, newest first (answers are kept whole)."
     history_entry.__doc__ = "One stored question and its answer, by id from `history`."
 
-    for fn in (find_vehicle, search_manual, read_page, manual_contents, job_values, fluids,
+    for fn in (find_vehicle, search_manual, read_page, read_figure, manual_contents, job_values,
+               fluids,
                labour_times, service_schedule, bulletins, history, history_entry):
         tool(fn)
     return srv
