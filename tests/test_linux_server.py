@@ -176,8 +176,19 @@ def packaging() -> None:
           and "WantedBy=default.target" in conn and "User=" not in conn, conn)
     check("... and never names the app's port on its command line",
           "8756" not in "".join(ln for ln in conn.splitlines() if ln.startswith("ExecStart")))
+    ts = (ROOT / "packaging" / "linux" / "autorundown-tailscale.service").read_text(
+        encoding="utf-8").replace("@TAILSCALED@", "/usr/sbin/tailscaled")
+    check("the connector's Tailscale node: userspace, as the user, its own state and socket",
+          "--tun=userspace-networking" in ts and "--socket=%t/autorundown-ts.sock" in ts
+          and "--statedir=%h/.local/state/autorundown-ts" in ts and "User=" not in ts, ts)
+    check("the connector starts the app with it and waits for its node",
+          "Wants=network-online.target autorundown.service" in conn
+          and "autorundown-tailscale.service" in conn)
     script = ROOT / "packaging" / "linux" / "install.sh"
     text = script.read_text(encoding="utf-8")
+    check("install.sh enables the Tailscale node only once its state folder exists",
+          '[ -d "$HOME/.local/state/autorundown-ts" ]' in text
+          and "s#@TAILSCALED@#$tsd#g" in text)
     check("install.sh enables the connector only once its token exists",
           'if [ -s "$HOME/.autorundown/mcp_token" ]' in text
           and "enable autorundown-connector.service" in text)

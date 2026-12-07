@@ -320,16 +320,40 @@ never the app's, and nothing else of the tailnet is reachable through it.
 
 **It runs on ubuntuserver** (the user, 2026-12-06: "We are using the ubuntu
 server now for this. Not cams-beast"), beside the app, as the systemd user
-service `autorundown-connector`. Funnel is allowed for that node
-(`funnel-ports` 443, 8443, 10000). Its 443 already serves tailnet-only
-pages (`/` 8787, `/audit` 8788, `/status` 8789), so **the connector uses
-Funnel port 10000**: `tailscale funnel --bg --https=10000 8795`, URL
-`https://ubuntuserver.<tailnet>.ts.net:10000/mcp`. Funnel opens a whole
-host:port, every path Serve has on it, so Funnel on 443 there would have
-published those three pages too. 8443 is out there as well: another
-program listens on 0.0.0.0:8443. The first local port, 8790, was taken by
-an nginx on 127.0.0.1 (another user's, 401 on everything), so the default
-is 8795.
+service `autorundown-connector`, **behind its own Tailscale node**,
+`autorundown-mcp.<tailnet>.ts.net`, with Funnel on that node's 443:
+`https://autorundown-mcp.<tailnet>.ts.net/mcp`. The node is a second
+tailscaled, run as the user in userspace networking mode
+(`autorundown-tailscale.service`, state in `~/.local/state/autorundown-ts`,
+socket `$XDG_RUNTIME_DIR/autorundown-ts.sock`). The machine's own tailscaled
+and its name `ubuntuserver` are never given Funnel. How it got there, each
+step a failure:
+- **Funnel port 10000 on `ubuntuserver`.** 443 there serves tailnet-only
+  pages (`/` 8787 Take Shelter, `/audit` 8788, `/status` 8789), Funnel opens
+  a whole host:port, and 8443 is held by another program on 0.0.0.0. It
+  worked with curl through the relay, but **claude.ai's "Add custom
+  connector" got "No response from this URL"**. Users report the same in
+  anthropics/claude-ai-mcp #1146, #1129, #1113 and #214: Funnel on 8443 or
+  10000 gets no request from claude.ai at all, and 443 works.
+- **Moving the pages to :4443 and Funnel on 443.** That broke the pages for
+  the user's devices: tailnet-only pages at a new port.
+- **Back to 443, Funnel off: the pages still hung** in Edge and Chrome on
+  the PC and the iPhone. While a node has Funnel on, Tailscale publishes its
+  name in *public* DNS at the Funnel relays (208.111.34.11, .35.209).
+  Browsers using secure DNS (DoH) skip MagicDNS, get the relay and hang,
+  because the relay serves only the Funnel ports. Public DNS went back to
+  the 100.x address within minutes of Funnel going off; browsers and iOS
+  held the old answer until their caches were cleared.
+
+So Funnel never goes on a name that serves anything else. A node of its
+own gets 443 and its own public DNS record, and nothing else changes. In
+userspace mode nothing reaches the machine through that node except what
+its Serve/Funnel setup forwards. Setting it up (once, as the user; no sudo):
+`mkdir -p ~/.local/state/autorundown-ts`, `install.sh`, `tailscale
+--socket=$XDG_RUNTIME_DIR/autorundown-ts.sock up
+--hostname=autorundown-mcp` (approve the link), then `... funnel --bg
+8795`. The first local port, 8790, is an nginx of another user's on that
+server, so the default is 8795.
 
 - `python mcp_server.py --http` serves the same 11 tools as Streamable HTTP
   (stateless, JSON responses) on **127.0.0.1:8795**, path `/mcp`. Every
@@ -338,7 +362,7 @@ is 8795.
 - Funnel's setting persists across reboots, in Tailscale's own Serve
   config. Changing it on Linux needs root or `tailscale set
   --operator=<user>`.
-- **The token.** `python mcp_server.py --new-token --public-port 10000`
+- **The token.** `python mcp_server.py --new-token`
   writes 43 random characters to `~/.autorundown/mcp_token`. It writes what
   to type into claude.ai (both forms below, with the port) to
   `mcp_connector.txt` beside it, and prints neither.
@@ -358,9 +382,11 @@ is 8795.
   voids the old one within a minute, without a restart. No OAuth: one shop, one owner, and claude.ai
   accepts either form. Add OAuth (or per-customer tokens mapped to app
   accounts) only if other people get their own access.
-- **The Host** must be loopback or the machine's own MagicDNS name, on one
-  of Funnel's ports. The name is asked from Tailscale (`tailnet.ask()`,
-  never a pattern); `AUTORUNDOWN_MCP_PUBLIC_HOST` overrides it. Anything
+- **The Host** must be loopback or the connector node's MagicDNS name
+  (the machine's when it has no node of its own), on one of Funnel's
+  ports. The name is asked from that node's tailscaled (`ts_socket()`,
+  `tailnet.ask(socket=)`), never a pattern; `AUTORUNDOWN_MCP_PUBLIC_HOST`
+  overrides it. Anything
   else gets MCP's DNS-rebinding answer, 421. Origin, when sent, must be
   claude.ai / claude.com.
 - **Never the app on Funnel or Serve, and nothing else on the connector's
@@ -369,8 +395,9 @@ is 8795.
   - while it can't read it (Tailscale stopped, no rights, junk). That
     exits 1, so systemd tries again (at boot, before tailscaled); a check
     that can't see Serve never passes;
-  - while any handler proxies or forwards to :8756 or the `AUTORUNDOWN_URL`
-    port (`proxies_to`);
+  - while any handler, on the machine's tailscaled or the connector's node
+    (`serve_statuses`), proxies or forwards to :8756 or the
+    `AUTORUNDOWN_URL` port (`proxies_to`);
   - while Funnel is on for a host:port that carries any handler other than
     the connector (`funnel_exposes`; it names them);
   - on a port made of 8756's digits (8756, 8765, ...). The first draft's
@@ -381,10 +408,32 @@ is 8795.
   doesn't restart it. Leave other Serve entries alone, and never
   `tailscale funnel reset`.
 - **Fences against the app itself** (security review, 2026-12-06): the app
-  client follows no redirect (it would skip `ALLOWED`) and uses no system
-  proxy. Results lose `file_path` and any string value that is an absolute
-  path, whatever its key. At most 4 tools ask the app at once (30 s wait,
-  30 s timeout), so a token holder can't tie up the shop's app.
+  client (`http.client`) follows no redirect (it would skip `ALLOWED`) and
+  uses no system proxy. Results lose `file_path` and any string value that
+  is an absolute path, whatever its key. At most 4 tools ask the app at
+  once (30 s wait for a slot), so a token holder can't tie up the shop's
+  app.
+- **The app down, or slow** (2026-12-07: one `search_manual` from claude.ai
+  failed with "isn't running" while the app was up; the cause wasn't
+  found, because every failure got that message).
+  - Connect and read timeouts are split: 3 s to connect, 45 s to read. A
+    real search is 1-4 s.
+  - A refused or dropped connection is retried after 0.5, 1.5 and 3 s.
+    Only then comes one error that says which it was: not running (with how
+    to start it), dropped, or no answer within 45 s. A timeout is not
+    retried.
+  - On Linux a still-down app is started once (`systemctl --user start
+    autorundown`, only the unit `install.sh` enabled, at most once a
+    minute, `AUTORUNDOWN_MCP_AUTOSTART=0` switches it off), then waited
+    for up to 30 s. On Windows the app is the tray app, so it is never
+    started; the error says to start it. Windows takes ~2 s per refused
+    connection, so "not running" there comes after ~8 s.
+  - Every failed call is logged to stderr: the journal, or Claude's MCP
+    log, never stdout.
+  - The connector unit also `Wants=` the app, so starting one starts both.
+- **Tool metadata:** every tool has a title and the annotations readOnly,
+  not destructive, idempotent and closed-world (`TITLES`). The server
+  reports its own version, `SERVER_VERSION` (1.1.0), not the app's.
 - **What the token opens:** all 11 read tools, History included. Because
   loopback is admin, that is every mechanic's stored questions, not only
   the owner's. It does not open Ask, spend, settings, keys or imports.

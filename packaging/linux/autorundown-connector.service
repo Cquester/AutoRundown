@@ -3,15 +3,16 @@
 # ~/.config/systemd/user/ with the checkout's path filled in, and enables it
 # only once ~/.autorundown/mcp_token exists (python mcp_server.py --new-token).
 #
-# It listens on 127.0.0.1:8795 only. Tailscale Funnel is the way in from
-# claude.ai, on a Funnel port of its own:
-#     tailscale funnel --bg --https=10000 8795
-# Never Funnel the app's 8756 (the connector refuses to start if Serve/Funnel
-# points there, or if Funnel opens a port that carries anything else).
+# It listens on 127.0.0.1:8795 only. Tailscale Funnel on its own node's 443
+# is the way in from claude.ai (autorundown-tailscale.service). Never Funnel
+# the app's 8756 (the connector refuses to start if Serve/Funnel on either
+# node points there, or if Funnel publishes anything else). It starts the app
+# with it (Wants=), and starts autorundown.service again if a call finds the
+# app down.
 [Unit]
 Description=AutoRundown connector for claude.ai (read-only MCP)
-After=network-online.target autorundown.service
-Wants=network-online.target
+After=network-online.target autorundown.service autorundown-tailscale.service
+Wants=network-online.target autorundown.service
 
 [Service]
 Type=simple

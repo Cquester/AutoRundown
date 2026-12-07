@@ -55,13 +55,15 @@ def parse(status: dict) -> set[str]:
     return {dns, dns.split(".", 1)[0]}
 
 
-def ask(timeout: float = 3.0) -> set[str]:
-    """Run `tailscale status --json`; no Tailscale, stopped or logged out = set()."""
+def ask(timeout: float = 3.0, socket: str | None = None) -> set[str]:
+    """Run `tailscale status --json`; no Tailscale, stopped or logged out = set().
+    `socket`: another tailscaled's (mcp_server.py's own node), not the system's."""
     exe = _exe()
     if not exe:
         return set()
     try:
-        out = subprocess.run([exe, "status", "--json"], capture_output=True,
+        out = subprocess.run([exe] + (["--socket", socket] if socket else [])
+                             + ["status", "--json"], capture_output=True,
                              timeout=timeout, creationflags=NO_WINDOW)
         if out.returncode != 0:
             return set()

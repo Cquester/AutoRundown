@@ -120,6 +120,20 @@ if [ -s "$HOME/.autorundown/mcp_token" ]; then
     systemctl --user restart autorundown-connector.service
     connector="on, 127.0.0.1:8795 (journalctl --user -u autorundown-connector)"
 fi
+# the connector's own Tailscale node (a userspace tailscaled as this user):
+# only once its state folder exists -- see autorundown-tailscale.service
+tsd="$(command -v tailscaled || true)"
+if [ -n "$tsd" ] && [ -d "$HOME/.local/state/autorundown-ts" ]; then
+    sed "s#@TAILSCALED@#$tsd#g" "$REPO/packaging/linux/autorundown-tailscale.service" \
+        > "$UNIT_DIR/autorundown-tailscale.service"
+    systemctl --user daemon-reload
+    systemctl --user enable autorundown-tailscale.service > /dev/null
+    systemctl --user start autorundown-tailscale.service
+    connector="$connector; its Tailscale node: autorundown-tailscale"
+    if [ -s "$HOME/.autorundown/mcp_token" ]; then
+        systemctl --user restart autorundown-connector.service
+    fi
+fi
 
 sleep 2
 systemctl --user --no-pager --lines=0 status autorundown.service || true

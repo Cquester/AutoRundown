@@ -1,0 +1,32 @@
+# The claude.ai connector's own Tailscale node: a second tailscaled, run as
+# this user in userspace networking mode, with its own name (for example
+# autorundown-mcp.<tailnet>.ts.net). Funnel goes on that name's 443 only.
+#
+# Why a second node: claude.ai reaches Funnel on 443 only, and Funnel on the
+# machine's own name would publish every page that name serves, and make
+# browsers using secure DNS find that name at Tailscale's relays (2026-12-06:
+# the tailnet-only pages hung). The machine's tailscaled and its name stay
+# untouched.
+#
+# install.sh puts it in ~/.config/systemd/user/ and enables it only when
+# ~/.local/state/autorundown-ts exists. Set it up once:
+#     mkdir -p ~/.local/state/autorundown-ts && bash packaging/linux/install.sh
+#     tailscale --socket=$XDG_RUNTIME_DIR/autorundown-ts.sock up --hostname=autorundown-mcp
+#     (open the link it prints and approve the device)
+#     tailscale --socket=$XDG_RUNTIME_DIR/autorundown-ts.sock funnel --bg 8795
+# In userspace mode nothing reaches this machine through the node except
+# what its Serve/Funnel setup forwards (the connector).
+[Unit]
+Description=Tailscale node for the AutoRundown connector (userspace)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=@TAILSCALED@ --tun=userspace-networking --statedir=%h/.local/state/autorundown-ts --socket=%t/autorundown-ts.sock --port=0
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

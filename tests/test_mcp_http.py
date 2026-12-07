@@ -127,6 +127,29 @@ check("Tailscale unreadable is a problem, not a pass",
       mcp_server.tailscale_problem(None, 8756, 8795) is not None
       and mcp_server.tailscale_problem({}, 8756, 8795) is None)
 
+# the connector's own Tailscale node: its setup is checked as well as the machine's
+real = mcp_server.serve_statuses
+to_app = {"AllowFunnel": {"mcp.ts.net:443": True},
+          "Web": {"mcp.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8756"}}}}}
+mcp_server.serve_statuses = lambda: [{}, to_app]
+why, retry = mcp_server.tailscale_problems(8756, 8795)
+check("the second node funnelling the app is refused, not retried", bool(why) and not retry)
+mcp_server.serve_statuses = lambda: [{}, None]
+why, retry = mcp_server.tailscale_problems(8756, 8795)
+check("the second node unreadable: retried later", bool(why) and retry)
+mcp_server.serve_statuses = lambda: [{}, {"AllowFunnel": {"mcp.ts.net:443": True}, "Web": {
+    "mcp.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8795"}}}}}]
+check("the second node with only the connector on Funnel: fine",
+      mcp_server.tailscale_problems(8756, 8795) == (None, False))
+mcp_server.serve_statuses = real
+sock = tmp / "ts.sock"
+os.environ["AUTORUNDOWN_MCP_TS_SOCKET"] = str(sock)
+check("no socket file: no second node", mcp_server.ts_socket() is None)
+sock.write_text("")
+check("its socket there: the second node is used", mcp_server.ts_socket() == str(sock))
+del os.environ["AUTORUNDOWN_MCP_TS_SOCKET"]
+sock.unlink()
+
 # --- the token file ---------------------------------------------------------------
 r = run("--new-token")
 tok = (tmp / "mcp_token").read_text(encoding="utf-8").strip()

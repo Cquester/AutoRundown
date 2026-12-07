@@ -188,11 +188,65 @@ for bad in ("http://192.168.1.5:8756", "http://example.com", "file:///etc/passwd
     except SystemExit:
         check(f"refuses {bad}", True)
 fake.shutdown()
+fake.server_close()                      # the port closed: the app is down
+m.RETRY_DELAYS = (0.05, 0.1, 0.2)        # the real ones are 0.5, 1.5, 3 s
+t0 = time.monotonic()
 try:
     m.find_vehicle(c, "x")
     check("app down says so", False)
 except m.AppError as e:
-    check("app down says so", "isn't running" in str(e), str(e))
+    check("app down says so, once, after its retries", "isn't running" in str(e)
+          and "4 tries" in str(e), str(e))
+check("... and fails fast (Windows: ~2 s per refused try)", time.monotonic() - t0 < (12 if os.name == "nt" else 5), f"{time.monotonic() - t0:.1f} s")
+check("the health check sees it down", c.up() is False)
+
+# the app coming back during the retries: the call goes through
+with socket.socket() as s_:
+    s_.bind(("127.0.0.1", 0))
+    late_port = s_.getsockname()[1]
+late = m.AppClient(f"http://127.0.0.1:{late_port}")
+m.RETRY_DELAYS = (0.3, 0.6, 1.2)
+
+
+def come_back():
+    time.sleep(0.5)
+    srv = ThreadingHTTPServer(("127.0.0.1", late_port), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+
+threading.Thread(target=come_back, daemon=True).start()
+try:
+    check("an app that comes up during the retries answers",
+          bool(m.find_vehicle(late, "W210")["cars"]))
+except m.AppError as e:
+    check("an app that comes up during the retries answers", False, str(e))
+
+
+class Silent(BaseHTTPRequestHandler):
+    def do_GET(self):
+        time.sleep(3)
+
+    def log_message(self, *a):
+        pass
+
+
+slow = ThreadingHTTPServer(("127.0.0.1", 0), Silent)
+threading.Thread(target=slow.serve_forever, daemon=True).start()
+sc = m.AppClient(f"http://127.0.0.1:{slow.server_address[1]}", timeout=0.5)
+t0 = time.monotonic()
+try:
+    m.find_vehicle(sc, "x")
+    check("a slow answer is a timeout", False)
+except m.AppError as e:
+    check("a slow answer is a timeout, not 'isn't running', not retried",
+          "didn't answer" in str(e) and time.monotonic() - t0 < 2.5, str(e))
+slow.shutdown()
+check("off Linux the app is never started (tray app: say so instead)",
+      sys.platform.startswith("linux") or m.start_app() is False)
+os.environ["AUTORUNDOWN_MCP_AUTOSTART"] = "0"
+check("AUTORUNDOWN_MCP_AUTOSTART=0: never starts the app", m.start_app() is False)
+del os.environ["AUTORUNDOWN_MCP_AUTOSTART"]
+m.RETRY_DELAYS = (0.5, 1.5, 3.0)
 
 
 # --- 2. end to end: serve.py + an MCP client over stdio ------------------------------
@@ -233,6 +287,15 @@ async def drive() -> None:
             check("11 tools", len(tools) == 11, f"{sorted(tools)}")
             check("all read-only", all(t.annotations and t.annotations.read_only_hint
                                        for t in tools.values()))
+            check("every tool: not destructive, idempotent, closed world",
+                  all(t.annotations.destructive_hint is False
+                      and t.annotations.idempotent_hint is True
+                      and t.annotations.open_world_hint is False for t in tools.values()))
+            check("every tool has a title", all(t.title and t.annotations.title == t.title
+                                               for t in tools.values()),
+                  f"{[(t.name, t.title) for t in tools.values()]}")
+            check("the server says its version",
+                  init.server_info.version == m.SERVER_VERSION, f"{init.server_info}")
             check("no ask tool", not any("ask" in n for n in tools), f"{sorted(tools)}")
 
             async def call(name: str, **args):
