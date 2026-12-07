@@ -515,7 +515,7 @@ headers, use the `/mcp` URL plus the `Authorization: Bearer …` header.
 If it doesn't, choose "No sign in" and use the URL that ends in the
 token. The token opens the same read-only tools as above, including
 question history. Keep the file private. `--new-token` replaces the token,
-and the old one stops working once the connector restarts. The connector
+and the old one stops working within a minute. The connector
 refuses to start while Tailscale Serve or Funnel points at the app's port
 8756.
 

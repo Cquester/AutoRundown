@@ -38,6 +38,17 @@ def check(name, ok):
 
 class FakeApp(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/api/vehicles/redirect"):
+            self.send_response(302)
+            self.send_header("location", "/api/admin/settings")
+            self.end_headers()
+            return
+        if self.path.startswith("/api/admin"):
+            body = b'{"secret":"admin"}'
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+            return
         b = json.dumps([{"doc_id": "car-1", "make": "Mercedes-Benz", "model": "W201 190",
                          "year_range": "1982-1993", "doc_type": "manual",
                          "variants": "[]"}]).encode()
@@ -64,6 +75,7 @@ env = {**os.environ, "AUTORUNDOWN_HOME": str(tmp),
        "AUTORUNDOWN_URL": f"http://127.0.0.1:{fake.server_address[1]}",
        "AUTORUNDOWN_MCP_PUBLIC_HOST": HOST}
 env.pop("AUTORUNDOWN_MCP_TOKEN", None)
+env["AUTORUNDOWN_MCP_WATCH_S"] = "1"
 SCRIPT = str(ROOT / "mcp_server.py")
 
 
@@ -74,11 +86,12 @@ def run(*args, timeout=30):
 
 # --- refusals before anything listens -------------------------------------------
 r = run("--http", "--port", str(free_port()))
-check("no token -> won't start", r.returncode != 0 and "--new-token" in r.stderr)
+check("no token -> won't start (78: not restarted)", r.returncode == 78
+      and "--new-token" in r.stderr)
 for port in ("8756", "8765"):
     r = run("--http", "--port", port)
     check(f"port {port} (the app's, or a typo of it) refused",
-          r.returncode != 0 and "too close" in r.stderr)
+          r.returncode == 78 and "too close" in r.stderr)
 status = {"Web": {"pc.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8756"}}}},
           "TCP": {"8788": {"TCPForward": "127.0.0.1:8788"}}}
 check("Serve/Funnel to the app is found", mcp_server.proxies_to(status, 8756)
@@ -97,6 +110,22 @@ live["AllowFunnel"]["srv.ts.net:443"] = True
 check("Funnel on a port with other services: they are named",
       mcp_server.funnel_exposes(live, 8790) == ["srv.ts.net:443/ -> http://127.0.0.1:8787",
                                                 "srv.ts.net:443/audit -> http://127.0.0.1:8788"])
+
+# --- the app client: no redirect, no paths ---------------------------------------
+cl = mcp_server.AppClient(env["AUTORUNDOWN_URL"])
+try:
+    cl.get("/api/vehicles", "redirect")
+    check("a redirect from the app is not followed", False)
+except mcp_server.AppError as e:
+    check("a redirect from the app is not followed", "302" in str(e))
+check("absolute paths are dropped, whatever the key",
+      mcp_server._strip_paths({"archive": "C:/manuals/x", "unc": r"\\nas\m", "home": "/home/u/a",
+                               "list": ["/var/x", "ok"], "keep": "Torque 30 Nm",
+                               "file_path": "x", "route": "/api/page/1"})
+      == {"list": ["ok"], "keep": "Torque 30 Nm", "route": "/api/page/1"})
+check("Tailscale unreadable is a problem, not a pass",
+      mcp_server.tailscale_problem(None, 8756, 8795) is not None
+      and mcp_server.tailscale_problem({}, 8756, 8795) is None)
 
 # --- the token file ---------------------------------------------------------------
 r = run("--new-token")
@@ -139,6 +168,16 @@ def post(path, headers):
         return e.code
 
 
+def get(path, headers):
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}",
+                                 headers={"accept": "text/event-stream", **headers})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as x:
+            return x.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
 AUTH = {"authorization": "Bearer " + tok, "host": HOST}
 check("no token -> 401", post("/mcp", {"host": HOST}) == 401)
 check("wrong token -> 401", post("/mcp", {"authorization": "Bearer nope", "host": HOST}) == 401)
@@ -149,6 +188,8 @@ check("header token, foreign Host -> 421",
       post("/mcp", {"authorization": "Bearer " + tok, "host": "evil.com"}) == 421)
 check("secret path, foreign Host -> 421", post("/mcp/" + tok, {"host": "evil.com"}) == 421)
 check("header token -> 200", post("/mcp", AUTH) == 200)
+check("GET with the token -> 405 (no endless stream)", get("/mcp", AUTH) == 405)
+check("GET without the token -> 401", get("/mcp", {"host": HOST}) == 401)
 check("secret path -> 200", post("/mcp/" + tok, {"host": HOST}) == 200)
 check("Funnel port 8443 in the Host -> 200", post("/mcp/" + tok, {"host": HOST + ":8443"}) == 200)
 check("another port in the Host -> 421", post("/mcp/" + tok, {"host": HOST + ":8444"}) == 421)
@@ -175,6 +216,17 @@ try:
     check("header: 11 tools, find_vehicle works", n == 11 and "car-1" in text)
     n, text = asyncio.run(session(f"http://127.0.0.1:{PORT}/mcp/{tok}", {"host": HOST}))
     check("secret path: 11 tools, find_vehicle works", n == 11 and "car-1" in text)
+    # a new token takes over in the running connector (AUTORUNDOWN_MCP_WATCH_S=1)
+    run("--new-token")
+    new = (tmp / "mcp_token").read_text(encoding="utf-8").strip()
+    for _ in range(30):
+        if post("/mcp/" + tok, {"host": HOST}) == 404:
+            break
+        time.sleep(0.5)
+    check("a new token voids the old one without a restart",
+          post("/mcp/" + tok, {"host": HOST}) == 404
+          and post("/mcp/" + new, {"host": HOST}) == 200)
+    check("the connector is still running after its checks", p.poll() is None)
 finally:
     p.terminate()
     p.wait(10)

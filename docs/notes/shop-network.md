@@ -351,8 +351,11 @@ is 8795.
 
   Anything else gets 401 (`/mcp`) or 404 (any other path, or a wrong
   secret path), before the MCP layer. The token is compared in constant
-  time and never read from a query string. A new token voids the old one
-  once the service restarts. No OAuth: one shop, one owner, and claude.ai
+  time and never read from a query string. Only POST and DELETE get
+  through; GET (an event stream that never ends) gets 405, and a WebSocket
+  is closed. The token file and `mcp_connector.txt` are written private
+  from the start (0600, in a 0700 folder, swapped in whole). A new token
+  voids the old one within a minute, without a restart. No OAuth: one shop, one owner, and claude.ai
   accepts either form. Add OAuth (or per-customer tokens mapped to app
   accounts) only if other people get their own access.
 - **The Host** must be loopback or the machine's own MagicDNS name, on one
@@ -361,16 +364,27 @@ is 8795.
   else gets MCP's DNS-rebinding answer, 421. Origin, when sent, must be
   claude.ai / claude.com.
 - **Never the app on Funnel or Serve, and nothing else on the connector's
-  Funnel port.** At start, `--http` reads `tailscale serve status --json`
-  and refuses to run:
-  - while any handler proxies or forwards to :8756 (`proxies_to`);
+  Funnel port.** `--http` reads `tailscale serve status --json` at start
+  and again every minute (`tailscale_problem`), and won't run:
+  - while it can't read it (Tailscale stopped, no rights, junk). That
+    exits 1, so systemd tries again (at boot, before tailscaled); a check
+    that can't see Serve never passes;
+  - while any handler proxies or forwards to :8756 or the `AUTORUNDOWN_URL`
+    port (`proxies_to`);
   - while Funnel is on for a host:port that carries any handler other than
     the connector (`funnel_exposes`; it names them);
   - on a port made of 8756's digits (8756, 8765, ...). The first draft's
     8765 was one typo, `tailscale funnel 8756`, from publishing the app as
     loopback admin.
 
-  Leave other Serve entries alone, and never `tailscale funnel reset`.
+  The last two (and the port) exit 78: a config problem, and the unit
+  doesn't restart it. Leave other Serve entries alone, and never
+  `tailscale funnel reset`.
+- **Fences against the app itself** (security review, 2026-12-06): the app
+  client follows no redirect (it would skip `ALLOWED`) and uses no system
+  proxy. Results lose `file_path` and any string value that is an absolute
+  path, whatever its key. At most 4 tools ask the app at once (30 s wait,
+  30 s timeout), so a token holder can't tie up the shop's app.
 - **What the token opens:** all 11 read tools, History included. Because
   loopback is admin, that is every mechanic's stored questions, not only
   the owner's. It does not open Ask, spend, settings, keys or imports.
@@ -378,8 +392,8 @@ is 8795.
   - Linux: `packaging/linux/autorundown-connector.service`. `install.sh`
     puts it in place, and enables and restarts it only once
     `~/.autorundown/mcp_token` exists (it also pip-installs `mcp`, which is
-    not in `requirements.txt`). A refusal exits 1 and is not restarted
-    (`RestartPreventExitStatus`). Log:
+    not in `requirements.txt`). A refusal exits 78 and is not restarted
+    (`RestartPreventExitStatus=78`); `NoNewPrivileges`. Log:
     `journalctl --user -u autorundown-connector`.
   - Windows: `python mcp_server.py --autostart on` puts "AutoRundown
     connector.lnk" in the Startup folder (`autostart.set_enabled(name=…)`).
@@ -390,6 +404,7 @@ is 8795.
   it.
 
 Tests: `tests/test_mcp_server.py`, `tests/test_mcp_http.py` (both ways in,
-401/404/421, Funnel ports in the Host, no token / the app's port /
-Serve-to-app / Funnel exposing other handlers refused, the token file, no
-token printed), `tests/test_linux_server.py` (the connector unit).
+401/404/405/421, Funnel ports in the Host, no token / the app's port /
+Serve-to-app / Funnel exposing other handlers / unreadable Tailscale
+refused, no redirect followed, paths dropped, the token file, no token
+printed, a new token taking over while running), `tests/test_linux_server.py` (the connector unit).

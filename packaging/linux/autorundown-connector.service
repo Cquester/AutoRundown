@@ -19,8 +19,11 @@ WorkingDirectory=@REPO@
 ExecStart=@REPO@/.venv/bin/python mcp_server.py --http
 Restart=on-failure
 RestartSec=10
-# a refusal (no token, Funnel on the app) is a config problem: don't loop on it
-RestartPreventExitStatus=1
+# exit 78 is a refusal (no token, the app or more on Funnel): a config
+# problem, so it stays stopped. Exit 1 (Tailscale not up yet at boot, a
+# crash) is started again; a user unit can't wait for the system's tailscaled.
+RestartPreventExitStatus=78
+NoNewPrivileges=true
 Environment=PYTHONUNBUFFERED=1
 
 [Install]
