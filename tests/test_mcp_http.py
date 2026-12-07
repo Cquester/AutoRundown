@@ -1,0 +1,164 @@
+"""mcp_server.py --http (the claude.ai custom connector) -- FREE, loopback only.
+
+    python tests/test_mcp_http.py
+
+A fake app; the connector on a free port, with its own AUTORUNDOWN_HOME.
+The token is let in two ways (Bearer header on /mcp, or /mcp/<token>);
+anything else is 401/404, a foreign Host 421. It won't start without a
+token, on a port next to the app's, or while Serve/Funnel points at the app.
+Needs `pip install mcp` (requirements-dev.txt).
+"""
+from _paths import ROOT
+
+import asyncio
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(ROOT))
+import mcp_server  # noqa: E402
+
+fails = 0
+
+
+def check(name, ok):
+    global fails
+    print(("ok   " if ok else "FAIL ") + name)
+    fails += not ok
+
+
+class FakeApp(BaseHTTPRequestHandler):
+    def do_GET(self):
+        b = json.dumps([{"doc_id": "car-1", "make": "Mercedes-Benz", "model": "W201 190",
+                         "year_range": "1982-1993", "doc_type": "manual",
+                         "variants": "[]"}]).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def log_message(self, *a):
+        pass
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeApp)
+threading.Thread(target=fake.serve_forever, daemon=True).start()
+HOST = "cams-beast.tail1.ts.net"
+tmp = Path(tempfile.mkdtemp(prefix="ar-mcp-http-"))
+env = {**os.environ, "AUTORUNDOWN_HOME": str(tmp),
+       "AUTORUNDOWN_URL": f"http://127.0.0.1:{fake.server_address[1]}",
+       "AUTORUNDOWN_MCP_PUBLIC_HOST": HOST}
+env.pop("AUTORUNDOWN_MCP_TOKEN", None)
+SCRIPT = str(ROOT / "mcp_server.py")
+
+
+def run(*args, timeout=30):
+    return subprocess.run([sys.executable, SCRIPT, *args], env=env, capture_output=True,
+                          text=True, timeout=timeout)
+
+
+# --- refusals before anything listens -------------------------------------------
+r = run("--http", "--port", str(free_port()))
+check("no token -> won't start", r.returncode != 0 and "--new-token" in r.stderr)
+for port in ("8756", "8765"):
+    r = run("--http", "--port", port)
+    check(f"port {port} (the app's, or a typo of it) refused",
+          r.returncode != 0 and "too close" in r.stderr)
+status = {"Web": {"pc.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8756"}}}},
+          "TCP": {"8788": {"TCPForward": "127.0.0.1:8788"}}}
+check("Serve/Funnel to the app is found", mcp_server.proxies_to(status, 8756)
+      == ["http://127.0.0.1:8756"])
+check("other Serve entries are not the app", mcp_server.proxies_to(
+    {"Web": {"x:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:87560"}}}},
+     "TCP": {"1": {"TCPForward": "127.0.0.1:8788"}}}, 8756) == [])
+
+# --- the token file ---------------------------------------------------------------
+r = run("--new-token")
+tok = (tmp / "mcp_token").read_text(encoding="utf-8").strip()
+info = (tmp / "mcp_connector.txt").read_text(encoding="utf-8")
+check("--new-token writes a long token", r.returncode == 0 and len(tok) >= 40)
+check("the token is not printed", tok not in r.stdout + r.stderr)
+check("settings name the header and the secret URL",
+      f"https://{HOST}/mcp\n" in info and f"Bearer {tok}" in info
+      and f"https://{HOST}/mcp/{tok}" in info)
+
+# --- the connector ----------------------------------------------------------------
+PORT = free_port()
+p = subprocess.Popen([sys.executable, SCRIPT, "--http", "--port", str(PORT)], env=env,
+                     stderr=subprocess.DEVNULL)
+for _ in range(50):
+    try:
+        socket.create_connection(("127.0.0.1", PORT), 0.2).close()
+        break
+    except OSError:
+        time.sleep(0.2)
+
+
+def post(path, headers):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{PORT}{path}",
+        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
+        headers={"content-type": "application/json",
+                 "accept": "application/json, text/event-stream", **headers}, method="POST")
+    try:
+        with urllib.request.urlopen(req) as x:
+            return x.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+AUTH = {"authorization": "Bearer " + tok, "host": HOST}
+check("no token -> 401", post("/mcp", {"host": HOST}) == 401)
+check("wrong token -> 401", post("/mcp", {"authorization": "Bearer nope", "host": HOST}) == 401)
+check("token in a query string doesn't count", post("/mcp?token=" + tok, {"host": HOST}) == 401)
+check("wrong secret path -> 404", post("/mcp/" + "x" * 43, {"host": HOST}) == 404)
+check("other path -> 404", post("/", AUTH) == 404 and post("/.well-known/x", AUTH) == 404)
+check("header token, foreign Host -> 421",
+      post("/mcp", {"authorization": "Bearer " + tok, "host": "evil.com"}) == 421)
+check("secret path, foreign Host -> 421", post("/mcp/" + tok, {"host": "evil.com"}) == 421)
+check("header token -> 200", post("/mcp", AUTH) == 200)
+check("secret path -> 200", post("/mcp/" + tok, {"host": HOST}) == 200)
+
+
+async def session(url, headers):
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp import ClientSession
+    try:
+        import httpx2 as httpx
+    except ImportError:
+        import httpx
+    async with httpx.AsyncClient(headers=headers) as hc:
+        async with streamable_http_client(url, http_client=hc) as t:
+            async with ClientSession(t[0], t[1]) as s:
+                await s.initialize()
+                tools = await s.list_tools()
+                r = await s.call_tool("find_vehicle", {"query": "190"})
+                return len(tools.tools), r.content[0].text
+
+
+try:
+    n, text = asyncio.run(session(f"http://127.0.0.1:{PORT}/mcp", AUTH))
+    check("header: 11 tools, find_vehicle works", n == 11 and "car-1" in text)
+    n, text = asyncio.run(session(f"http://127.0.0.1:{PORT}/mcp/{tok}", {"host": HOST}))
+    check("secret path: 11 tools, find_vehicle works", n == 11 and "car-1" in text)
+finally:
+    p.terminate()
+    p.wait(10)
+    fake.shutdown()
+
+sys.exit(1 if fails else 0)

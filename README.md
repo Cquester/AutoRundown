@@ -487,6 +487,32 @@ The app must be running. If yours is on another port, set
 `AUTORUNDOWN_URL` (an `"env"` entry in the config). It runs from a source
 checkout; the installer does not ship it.
 
+#### From claude.ai (custom connector, through Tailscale Funnel)
+
+claude.ai reaches a custom connector from Anthropic's servers, not from
+your phone, so the connector needs a public HTTPS address. Tailscale
+Funnel gives one, and it publishes **only the connector's port (8790),
+never the app**. Every request must carry a long random token. On the PC
+that runs the app, from the source checkout:
+
+```bash
+pip install -r requirements-dev.txt
+python mcp_server.py --new-token       # writes ~/.autorundown/mcp_connector.txt
+python mcp_server.py --autostart on    # start it at sign-in (Windows)
+python mcp_server.py --http            # or start it now (127.0.0.1:8790)
+tailscale funnel --bg 8790             # https://<this PC>.<tailnet>.ts.net
+```
+
+Then, in claude.ai, go to Settings > Connectors > Add custom connector and
+copy the values from `mcp_connector.txt`. If the dialog has Request
+headers, use the `/mcp` URL plus the `Authorization: Bearer …` header.
+If it doesn't, choose "No sign in" and use the URL that ends in the
+token. The token opens the same read-only tools as above, including
+question history. Keep the file private. `--new-token` replaces the token,
+and the old one stops working once the connector restarts. The connector
+refuses to start while Tailscale Serve or Funnel points at the app's port
+8756.
+
 ---
 
 ## What you can look up
@@ -939,7 +965,7 @@ charm_download.py        one car from Operation CHARM's torrent (--plan sizes it
 unzip_lemon.py           unpack a LEMON car's zip from Downloads (run by "Add this car")
 dev.py                   throwaway local instance with sample data (port 8757)
 eval.py, eval_wis.py     retrieval checks against a real index (free)
-mcp_server.py            read-only MCP server: Claude on this PC looks things up in the running app
+mcp_server.py            read-only MCP server: Claude on this PC (stdio) or claude.ai (--http, a connector) looks things up in the running app
 
 tests/                   free test suites (python tests/test_<name>.py)
 tools/                   sample-data makers, README screenshots, JS check, catalogue builders

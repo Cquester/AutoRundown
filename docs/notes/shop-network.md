@@ -309,5 +309,63 @@ and it is fenced in by its own code:
 - `_verify_citations` runs only inside Ask; Claude's own answers here are
   checked by nobody. `INSTRUCTIONS` give it the answer rules.
 
-From outside this PC it would be a connector (remote MCP with sign-in),
-not this. Tests: `tests/test_mcp_server.py`.
+### The claude.ai custom connector (2026-12-06, the user: "the same tools as a claude.ai custom connector, through Tailscale")
+
+claude.ai calls a custom connector **from Anthropic's cloud**, not from the
+user's phone or browser. So a tailnet-only address (100.x, or `*.ts.net`
+without Funnel) can't be reached from there. Tailscale **Funnel** publishes
+one port of this PC on the internet over HTTPS at
+`https://<pc>.<tailnet>.ts.net` (443), and that port is the connector's,
+never the app's.
+
+- `python mcp_server.py --http` serves the same 11 tools as Streamable HTTP
+  (stateless, JSON responses) on **127.0.0.1:8790**, path `/mcp`. Every
+  fence above still holds: GET only, `ALLOWED` only, loopback app, no
+  paths, never Ask.
+- `tailscale funnel --bg 8790` maps public 443 to it. It persists across
+  reboots, in Tailscale's own Serve config.
+- **The token.** `python mcp_server.py --new-token` writes 43 random
+  characters to `~/.autorundown/mcp_token`. It writes what to type into
+  claude.ai (both forms below) to `mcp_connector.txt` beside it, and prints
+  neither. `AUTORUNDOWN_MCP_TOKEN` overrides the file, and it won't start
+  without a token of 32+ characters. A request is let in only:
+  - on `/mcp` with `Authorization: Bearer <token>` (claude.ai: Add custom
+    connector > Request headers, which is beta and not on every account), or
+  - on `/mcp/<token>` (the "No sign in" form, for an account with no headers
+    field; the URL is the secret, kept in claude.ai's settings).
+
+  Anything else gets 401 (`/mcp`) or 404 (any other path, or a wrong
+  secret path), before the MCP layer. The token is compared in constant
+  time and never read from a query string. A new token voids the old one
+  once `--http` restarts. No OAuth: one shop, one owner, and claude.ai
+  accepts either form. Add OAuth only if several people need their own
+  connector sign-in.
+- **The Host** must be loopback or this PC's own MagicDNS name, asked from
+  Tailscale (`tailnet.ask()`, never a pattern; `AUTORUNDOWN_MCP_PUBLIC_HOST`
+  overrides it). Otherwise MCP's DNS-rebinding check answers 421. Origin,
+  when sent, must be claude.ai / claude.com.
+- **Never the app on Funnel or Serve.** `--http` reads `tailscale serve
+  status --json` at start and refuses to run while any handler proxies or
+  forwards to :8756 (`proxies_to`). It also refuses a port made of 8756's
+  digits (8756, 8765, ...), so the old plan's 8765 is out: one typo there,
+  `tailscale funnel 8756`, would publish the app as loopback admin. Other
+  Serve entries on the PC (8443 -> 8788, tailnet-only) are someone else's.
+  Leave them alone, and never `tailscale funnel reset`.
+- **What the token opens:** all 11 read tools, History included. Because
+  loopback is admin, that is every mechanic's stored questions, not only
+  the owner's. It does not open Ask, spend, settings, keys or imports.
+- **Start at sign-in:** `python mcp_server.py --autostart on` puts
+  "AutoRundown connector.lnk" in the Startup folder (the same mechanism as
+  the app's, `autostart.set_enabled(name=…)`). It runs `pythonw
+  mcp_server.py --http` from the repo checkout and logs to
+  `~/.autorundown/logs/mcp_connector.log`. It is not in the MSI (`mcp` is a
+  dev requirement), so it runs from a checkout with `requirements-dev.txt`.
+  The app must be running too: the tools ask it.
+- **This PC, not ubuntuserver.** The user's Tailscale is on this PC, which
+  runs the installed app at sign-in, and Funnel is allowed for this node
+  (`funnel-ports` 443, 8443, 10000). On the server it would be the same
+  commands plus a systemd unit, which is not built.
+
+Tests: `tests/test_mcp_server.py`, `tests/test_mcp_http.py` (both ways in,
+401/404/421, no token / the app's port / Serve-to-app refused, the token
+file, no token printed).

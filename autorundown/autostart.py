@@ -22,13 +22,13 @@ def supported() -> bool:
     return os.name == "nt"
 
 
-def shortcut_path() -> Path:
+def shortcut_path(name: str = NAME) -> Path:
     return (Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
-            / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / NAME)
+            / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / name)
 
 
-def is_enabled() -> bool:
-    return supported() and shortcut_path().is_file()
+def is_enabled(name: str = NAME) -> bool:
+    return supported() and shortcut_path(name).is_file()
 
 
 def pythonw() -> str:
@@ -36,10 +36,14 @@ def pythonw() -> str:
     return str(w if w.is_file() else Path(sys.executable))
 
 
-def set_enabled(on: bool) -> None:
+def set_enabled(on: bool, name: str = NAME,
+                args: str = "-m autorundown.launcher --background --no-browser",
+                description: str = "AutoRundown (background)") -> None:
+    """The app's shortcut by default; mcp_server.py --autostart makes its own
+    (another `name`, its own `args`) the same way."""
     if not supported():
         raise RuntimeError("Starting at sign-in is only available on Windows.")
-    lnk = shortcut_path()
+    lnk = shortcut_path(name)
     if not on:
         lnk.unlink(missing_ok=True)
         return
@@ -48,10 +52,10 @@ def set_enabled(on: bool) -> None:
     # Values go in through the environment, so no path needs quoting.
     ps = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:AR_LNK);"
           "$s.TargetPath = $env:AR_TARGET; $s.Arguments = $env:AR_ARGS;"
-          "$s.WorkingDirectory = $env:AR_CWD; $s.Description = 'AutoRundown (background)';"
+          "$s.WorkingDirectory = $env:AR_CWD; $s.Description = $env:AR_DESC;"
           "if ($env:AR_ICON) { $s.IconLocation = $env:AR_ICON }; $s.Save()")
     env = {**os.environ, "AR_LNK": str(lnk), "AR_TARGET": pythonw(),
-           "AR_ARGS": "-m autorundown.launcher --background --no-browser",
+           "AR_ARGS": args, "AR_DESC": description,
            "AR_CWD": str(ROOT),
            "AR_ICON": str(ICON) if ICON.is_file() else ""}
     r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
