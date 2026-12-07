@@ -309,5 +309,102 @@ and it is fenced in by its own code:
 - `_verify_citations` runs only inside Ask; Claude's own answers here are
   checked by nobody. `INSTRUCTIONS` give it the answer rules.
 
-From outside this PC it would be a connector (remote MCP with sign-in),
-not this. Tests: `tests/test_mcp_server.py`.
+### The claude.ai custom connector (2026-12-06, the user: "the same tools as a claude.ai custom connector, through Tailscale")
+
+claude.ai calls a custom connector **from Anthropic's cloud**, not from the
+user's phone or browser. So a tailnet-only address (100.x, or `*.ts.net`
+without Funnel) can't be reached from there. Tailscale **Funnel** publishes
+one port of the server on the internet over HTTPS at
+`https://<host>.<tailnet>.ts.net:<port>`. That port is the connector's,
+never the app's, and nothing else of the tailnet is reachable through it.
+
+**It runs on ubuntuserver** (the user, 2026-12-06: "We are using the ubuntu
+server now for this. Not cams-beast"), beside the app, as the systemd user
+service `autorundown-connector`. Funnel is allowed for that node
+(`funnel-ports` 443, 8443, 10000). Its 443 already serves tailnet-only
+pages (`/` 8787, `/audit` 8788, `/status` 8789), so **the connector uses
+Funnel port 10000**: `tailscale funnel --bg --https=10000 8795`, URL
+`https://ubuntuserver.<tailnet>.ts.net:10000/mcp`. Funnel opens a whole
+host:port, every path Serve has on it, so Funnel on 443 there would have
+published those three pages too. 8443 is out there as well: another
+program listens on 0.0.0.0:8443. The first local port, 8790, was taken by
+an nginx on 127.0.0.1 (another user's, 401 on everything), so the default
+is 8795.
+
+- `python mcp_server.py --http` serves the same 11 tools as Streamable HTTP
+  (stateless, JSON responses) on **127.0.0.1:8795**, path `/mcp`. Every
+  fence above still holds: GET only, `ALLOWED` only, loopback app, no
+  paths, never Ask.
+- Funnel's setting persists across reboots, in Tailscale's own Serve
+  config. Changing it on Linux needs root or `tailscale set
+  --operator=<user>`.
+- **The token.** `python mcp_server.py --new-token --public-port 10000`
+  writes 43 random characters to `~/.autorundown/mcp_token`. It writes what
+  to type into claude.ai (both forms below, with the port) to
+  `mcp_connector.txt` beside it, and prints neither.
+  `AUTORUNDOWN_MCP_TOKEN` overrides the file, and it won't start without a
+  token of 32+ characters. A request is let in only:
+  - on `/mcp` with `Authorization: Bearer <token>` (claude.ai: Add custom
+    connector > Request headers, which is beta and not on every account), or
+  - on `/mcp/<token>` (the "No sign in" form, for an account with no headers
+    field; the URL is the secret, kept in claude.ai's settings).
+
+  Anything else gets 401 (`/mcp`) or 404 (any other path, or a wrong
+  secret path), before the MCP layer. The token is compared in constant
+  time and never read from a query string. Only POST and DELETE get
+  through; GET (an event stream that never ends) gets 405, and a WebSocket
+  is closed. The token file and `mcp_connector.txt` are written private
+  from the start (0600, in a 0700 folder, swapped in whole). A new token
+  voids the old one within a minute, without a restart. No OAuth: one shop, one owner, and claude.ai
+  accepts either form. Add OAuth (or per-customer tokens mapped to app
+  accounts) only if other people get their own access.
+- **The Host** must be loopback or the machine's own MagicDNS name, on one
+  of Funnel's ports. The name is asked from Tailscale (`tailnet.ask()`,
+  never a pattern); `AUTORUNDOWN_MCP_PUBLIC_HOST` overrides it. Anything
+  else gets MCP's DNS-rebinding answer, 421. Origin, when sent, must be
+  claude.ai / claude.com.
+- **Never the app on Funnel or Serve, and nothing else on the connector's
+  Funnel port.** `--http` reads `tailscale serve status --json` at start
+  and again every minute (`tailscale_problem`), and won't run:
+  - while it can't read it (Tailscale stopped, no rights, junk). That
+    exits 1, so systemd tries again (at boot, before tailscaled); a check
+    that can't see Serve never passes;
+  - while any handler proxies or forwards to :8756 or the `AUTORUNDOWN_URL`
+    port (`proxies_to`);
+  - while Funnel is on for a host:port that carries any handler other than
+    the connector (`funnel_exposes`; it names them);
+  - on a port made of 8756's digits (8756, 8765, ...). The first draft's
+    8765 was one typo, `tailscale funnel 8756`, from publishing the app as
+    loopback admin.
+
+  The last two (and the port) exit 78: a config problem, and the unit
+  doesn't restart it. Leave other Serve entries alone, and never
+  `tailscale funnel reset`.
+- **Fences against the app itself** (security review, 2026-12-06): the app
+  client follows no redirect (it would skip `ALLOWED`) and uses no system
+  proxy. Results lose `file_path` and any string value that is an absolute
+  path, whatever its key. At most 4 tools ask the app at once (30 s wait,
+  30 s timeout), so a token holder can't tie up the shop's app.
+- **What the token opens:** all 11 read tools, History included. Because
+  loopback is admin, that is every mechanic's stored questions, not only
+  the owner's. It does not open Ask, spend, settings, keys or imports.
+- **Starting it.**
+  - Linux: `packaging/linux/autorundown-connector.service`. `install.sh`
+    puts it in place, and enables and restarts it only once
+    `~/.autorundown/mcp_token` exists (it also pip-installs `mcp`, which is
+    not in `requirements.txt`). A refusal exits 78 and is not restarted
+    (`RestartPreventExitStatus=78`); `NoNewPrivileges`. Log:
+    `journalctl --user -u autorundown-connector`.
+  - Windows: `python mcp_server.py --autostart on` puts "AutoRundown
+    connector.lnk" in the Startup folder (`autostart.set_enabled(name=…)`).
+    It runs `pythonw mcp_server.py --http` and logs to
+    `~/.autorundown/logs/mcp_connector.log`.
+
+  It is not in the MSI. The app must be running too, because the tools ask
+  it.
+
+Tests: `tests/test_mcp_server.py`, `tests/test_mcp_http.py` (both ways in,
+401/404/405/421, Funnel ports in the Host, no token / the app's port /
+Serve-to-app / Funnel exposing other handlers / unreadable Tailscale
+refused, no redirect followed, paths dropped, the token file, no token
+printed, a new token taking over while running), `tests/test_linux_server.py` (the connector unit).

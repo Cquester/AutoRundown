@@ -1,6 +1,7 @@
-"""AutoRundown for Claude: a read-only MCP server (stdio), local only.
+"""AutoRundown for Claude: a read-only MCP server (stdio, or HTTP for claude.ai).
 
     claude mcp add autorundown -- python <repo>/mcp_server.py
+    python mcp_server.py --http   # claude.ai custom connector; see "remote mode" below
 
 Claude (Desktop or Code, on this PC) starts this; each tool asks the
 *running* app's free routes on loopback (AUTORUNDOWN_URL, default
@@ -34,6 +35,8 @@ ALLOWED = ("/api/vehicles", "/api/search", "/api/page", "/api/manual/contents",
            "/api/wis/service", "/api/wis/bulletins", "/api/history")
 MAX_CARS = 20
 MAX_TEXT = 40_000      # a page's text sent to Claude, characters
+BUSY_CALLS = 4         # tools asking the app at the same time
+BUSY_WAIT = 30         # seconds a call waits for one of those slots
 
 INSTRUCTIONS = """\
 AutoRundown is this shop's own repair-manual library (Mercedes WIS/EPC,
@@ -84,19 +87,42 @@ def _segment(x: Any) -> str:
     return urllib.parse.quote(t, safe="")
 
 
+# a whole value that is an absolute path of this machine (C:\..., \\server\...,
+# /home/..., ~/...): never sent on, whatever its key
+_ABS_PATH = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|/(?:home|Users|root|mnt|media|"
+                       r"opt|srv|var|tmp|etc|usr|run)/)")
+
+
 def _strip_paths(x: Any) -> Any:
-    """No folder of this PC's in a result."""
+    """No folder of this PC's in a result: `file_path` keys, and any string
+    value that is an absolute path."""
     if isinstance(x, dict):
-        return {k: _strip_paths(v) for k, v in x.items() if k != "file_path"}
+        return {k: _strip_paths(v) for k, v in x.items()
+                if k != "file_path" and not (isinstance(v, str) and _ABS_PATH.match(v))}
     if isinstance(x, list):
-        return [_strip_paths(v) for v in x]
+        return [_strip_paths(v) for v in x if not (isinstance(v, str) and _ABS_PATH.match(v))]
     return x
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is never followed: it would skip the ALLOWED check."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+# loopback only: no system proxy (HTTP_PROXY), no redirects
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
 class AppClient:
     def __init__(self, base_url: str, timeout: float = 60):
         self.base = check_url(base_url)
         self.timeout = timeout
+
+    @property
+    def port(self) -> int:
+        u = urllib.parse.urlsplit(self.base)
+        return u.port or (443 if u.scheme == "https" else 80)
 
     def get(self, route: str, *segments: Any, **params: Any) -> Any:
         """GET `route` (one of ALLOWED) + `segments`, each checked and quoted."""
@@ -111,7 +137,7 @@ class AppClient:
         url = self.base + path + ("?" + urllib.parse.urlencode(q) if q else "")
         req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with _OPENER.open(req, timeout=self.timeout) as r:
                 return _strip_paths(json.loads(r.read().decode("utf-8")))
         except urllib.error.HTTPError as e:
             try:
@@ -379,14 +405,24 @@ def build_server(client: AppClient):
     srv = MCPServer("autorundown", instructions=INSTRUCTIONS)
     ro = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
+    import threading
+    # at most BUSY_CALLS tools ask the app at once: a token holder can't tie
+    # up the shop's app (each call waits for a slot, then gives up)
+    slots = threading.BoundedSemaphore(BUSY_CALLS)
+
     def tool(fn):
         def run(*a, **k) -> str:
             # one JSON text block per call (a list would come back as one
             # block per item)
-            try:
-                out = fn(client, *a, **k)
-            except AppError as e:
-                out = {"error": str(e)}
+            if not slots.acquire(timeout=BUSY_WAIT):
+                out = {"error": "AutoRundown is busy with other lookups -- try again shortly."}
+            else:
+                try:
+                    out = fn(client, *a, **k)
+                except AppError as e:
+                    out = {"error": str(e)}
+                finally:
+                    slots.release()
             return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
         run.__name__, run.__doc__ = fn.__name__, fn.__doc__
         import inspect
@@ -433,9 +469,341 @@ def build_server(client: AppClient):
     return srv
 
 
+# --- remote mode: a claude.ai custom connector ---------------------------------------
+#
+#   python mcp_server.py --new-token        token + connector settings -> ~/.autorundown
+#   python mcp_server.py --http             127.0.0.1:8795, path /mcp (loopback only)
+#   tailscale funnel --bg 8795              https://<pc>.<tailnet>.ts.net -> 8795
+#     (--https=10000 when 443 already serves tailnet-only things: Funnel opens
+#     the whole port, every path on it; --new-token --public-port 10000)
+#   python mcp_server.py --autostart on     start --http at sign-in (Windows);
+#     on Linux: packaging/linux/autorundown-connector.service (install.sh)
+#
+# claude.ai calls a connector from Anthropic's cloud, not from the user's
+# devices, so a tailnet-only name can't be reached: Funnel publishes this
+# one port on the internet. Never the app (shop-network.md: no Serve or
+# Funnel in front of serve.py -- a same-PC proxy makes every request
+# loopback admin); --http refuses to start while Serve/Funnel points at the
+# app's port, and the port is not a two-digit swap of 8756.
+# The tools are the same fenced, read-only, loopback-only GETs as stdio. On
+# top, every request must carry the token: `Authorization: Bearer <token>`
+# (claude.ai: connector > Request headers, where the account has them) or
+# the secret path /mcp/<token> (connector set to "No sign in"). Anything
+# else is 401/404 before the MCP layer sees it.
+
+HTTP_PORT = 8795
+FUNNEL_PORTS = (443, 8443, 10000)   # the only ports Tailscale Funnel offers
+APP_PORT = 8756
+MCP_PATH = "/mcp"
+MIN_TOKEN = 32
+LINK_NAME = "AutoRundown connector.lnk"
+
+
+def home() -> "os.PathLike":
+    from pathlib import Path
+    return Path(os.environ.get("AUTORUNDOWN_HOME", Path.home() / ".autorundown"))
+
+
+def token_file():
+    return home() / "mcp_token"
+
+
+def load_token() -> str:
+    """AUTORUNDOWN_MCP_TOKEN, else the file --new-token wrote."""
+    t = os.environ.get("AUTORUNDOWN_MCP_TOKEN", "").strip()
+    if not t and token_file().is_file():
+        t = token_file().read_text(encoding="utf-8").strip()
+    if len(t) < MIN_TOKEN:
+        refuse(f"No connector token (at least {MIN_TOKEN} characters): run "
+               "`python mcp_server.py --new-token` first.")
+    return t
+
+
+def public_host() -> str | None:
+    """AUTORUNDOWN_MCP_PUBLIC_HOST, else this PC's own MagicDNS name, asked
+    from Tailscale (tailnet.py), never a pattern."""
+    h = os.environ.get("AUTORUNDOWN_MCP_PUBLIC_HOST", "").strip().lower()
+    if h:
+        return h
+    from autorundown import tailnet
+    return next((n for n in tailnet.ask() if "." in n), None)
+
+
+REFUSED = 78           # exit code of a refusal (EX_CONFIG): systemd doesn't restart it
+
+
+def refuse(msg: str):
+    """Stop with a config problem: said on stderr, exit 78, not restarted."""
+    print(msg, file=sys.stderr, flush=True)
+    raise SystemExit(REFUSED)
+
+
+def _write_private(path, text: str) -> None:
+    """Write `text` to `path` via a new file that is private from the start
+    (0600 off Windows), then swap it in: never a moment with wider rights,
+    never half a file."""
+    tmp = path.with_name(path.name + ".new")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def new_token(public_port: int = 443) -> str:
+    """A fresh token in ~/.autorundown/mcp_token, and what to type into
+    claude.ai in mcp_connector.txt beside it. Nothing secret is printed. A
+    running connector picks it up within a minute; the old one stops working."""
+    import secrets
+    from autorundown.config import make_private_dir
+    make_private_dir(home())
+    if os.name != "nt":
+        os.chmod(home(), 0o700)        # also when the folder was already there
+    tok = secrets.token_urlsafe(32)
+    host = public_host() or "<this PC>.<tailnet>.ts.net"
+    if public_port != 443:
+        host = f"{host}:{public_port}"
+    _write_private(token_file(), tok + "\n")
+    _write_private(home() / "mcp_connector.txt",
+                   "AutoRundown as a claude.ai custom connector (Settings > Connectors >\n"
+                   "Add custom connector). Keep this file private: the token opens the\n"
+                   "connector's read-only tools to anyone who has it.\n\n"
+                   "If the dialog has \"Request headers\":\n"
+                   f"  URL:     https://{host}{MCP_PATH}\n"
+                   "  Header:  Authorization\n"
+                   f"  Value:   Bearer {tok}\n\n"
+                   "If it has no \"Request headers\" (Authentication: No sign in):\n"
+                   f"  URL:     https://{host}{MCP_PATH}/{tok}\n\n"
+                   "A new token (python mcp_server.py --new-token) voids this one; a\n"
+                   "running connector switches to it within a minute.\n")
+    return str(home() / "mcp_connector.txt")
+
+
+def proxies_to(status: dict, port: int) -> list[str]:
+    """Serve/Funnel handlers (`tailscale serve status --json`) that reach
+    `port` on this PC: the app must never be one of them."""
+    hit = []
+
+    def walk(x):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if k in ("Proxy", "TCPForward") and isinstance(v, str) \
+                        and re.search(rf":{port}(?!\d)", v):
+                    hit.append(v)
+                else:
+                    walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    walk(status)
+    return hit
+
+
+def funnel_exposes(status: dict, port: int) -> list[str]:
+    """Handlers that Funnel puts on the internet besides this connector:
+    Funnel opens a whole host:port, every path Serve has on it."""
+    out = []
+    for hp, on in (status.get("AllowFunnel") or {}).items():
+        if not on:
+            continue
+        for path, h in ((status.get("Web") or {}).get(hp) or {}).get("Handlers", {}).items():
+            target = (h or {}).get("Proxy") or (h or {}).get("Path") or (h or {}).get("Text") or "?"
+            if not re.fullmatch(rf"(https?://)?(127\.0\.0\.1|localhost):{port}/?", str(target)):
+                out.append(f"{hp}{path} -> {target}")
+    return out
+
+
+def serve_status() -> dict | None:
+    """`tailscale serve status --json`: {} with no Tailscale installed, None
+    when it is installed but can't be read (not running, no rights, junk) --
+    a check that can't see Serve must not pass."""
+    import subprocess
+    from autorundown import tailnet
+    exe = tailnet._exe()
+    if not exe:
+        return {}
+    try:
+        out = subprocess.run([exe, "serve", "status", "--json"], capture_output=True,
+                             timeout=10, creationflags=tailnet.NO_WINDOW)
+        if out.returncode != 0:
+            return None
+        status = json.loads(out.stdout.decode("utf-8", "replace") or "{}")
+        return status if isinstance(status, dict) else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def tailscale_problem(status: dict | None, app_port: int, port: int) -> str | None:
+    """Why the connector must not run with this Serve/Funnel setup, or None."""
+    if status is None:
+        return ("Tailscale's Serve/Funnel setup can't be read (tailscale serve status "
+                "--json), so it can't be checked that the app isn't on it.")
+    bad = [h for ap in sorted({APP_PORT, app_port}) for h in proxies_to(status, ap)]
+    if bad:
+        return (f"Tailscale Serve/Funnel points at the app ({', '.join(bad)}): that makes "
+                "every request loopback admin. Remove it (tailscale serve status).")
+    extra = funnel_exposes(status, port)
+    if extra:
+        return ("Tailscale Funnel also publishes " + ", ".join(extra) + ": give the "
+                "connector a Funnel port of its own (--https=10000) and turn Funnel off "
+                "there (tailscale serve status).")
+    return None
+
+
+def token_guard(app, get_token):
+    """ASGI wrapper: /mcp with `Authorization: Bearer <token>`, or
+    /mcp/<token>; 401 / 404 otherwise, before the MCP layer. `get_token()`
+    is asked per request, so a new token takes over without a restart. Only
+    POST (and DELETE) get through: GET would open a stream that never ends,
+    and this server sends nothing unasked (405)."""
+    import hmac
+
+    async def deny(send, status: int):
+        headers = [(b"content-type", b"application/json")]
+        if status == 401:
+            headers.append((b"www-authenticate", b"Bearer"))
+        if status == 405:
+            headers.append((b"allow", b"POST, DELETE"))
+        body = {401: b'{"error":"unauthorized"}', 404: b'{"error":"not found"}',
+                405: b'{"error":"method not allowed"}'}[status]
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
+
+    async def guarded(scope, receive, send):
+        if scope["type"] == "lifespan":
+            return await app(scope, receive, send)
+        if scope["type"] != "http":                     # websocket and anything new
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+            return
+        token = get_token()
+        path = scope.get("path") or ""
+        if path.startswith(MCP_PATH + "/"):
+            secret = path[len(MCP_PATH) + 1:].rstrip("/").encode("utf-8", "replace")
+            if not hmac.compare_digest(secret, token.encode()):
+                return await deny(send, 404)
+            scope = dict(scope, path=MCP_PATH, raw_path=MCP_PATH.encode())
+        elif path == MCP_PATH:
+            got = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if not hmac.compare_digest(got, f"Bearer {token}".encode()):
+                return await deny(send, 401)
+        else:
+            return await deny(send, 404)
+        if scope.get("method") not in ("POST", "DELETE"):
+            return await deny(send, 405)
+        await app(scope, receive, send)
+    return guarded
+
+
+def http_app(client: AppClient, get_token, host: str | None, port: int):
+    from mcp.server.transport_security import TransportSecuritySettings
+    if len(get_token()) < MIN_TOKEN:
+        refuse(f"the connector token must be at least {MIN_TOKEN} characters")
+    hosts = [f"127.0.0.1:{port}", f"localhost:{port}"]
+    if host:
+        hosts += [host] + [f"{host}:{n}" for n in FUNNEL_PORTS]
+    app = build_server(client).streamable_http_app(
+        stateless_http=True, json_response=True,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True, allowed_hosts=hosts,
+            allowed_origins=["https://claude.ai", "https://claude.com"]))
+    return token_guard(app, get_token)
+
+
+def set_autostart(on: bool) -> None:
+    from autorundown import autostart
+    from pathlib import Path
+    autostart.set_enabled(on, name=LINK_NAME,
+                          args=f'"{Path(__file__).resolve()}" --http',
+                          description="AutoRundown connector for claude.ai")
+
+
+# how often a running connector re-checks Tailscale and its token (tests: less)
+WATCH_S = float(os.environ.get("AUTORUNDOWN_MCP_WATCH_S", 60))
+
+
+def _watch(app_port: int, port: int, holder: dict) -> None:
+    """Re-check Tailscale's Serve/Funnel setup (and pick up a new token)
+    every minute; stop the whole process if the app ever appears on it."""
+    import time
+    while True:
+        time.sleep(WATCH_S)
+        status = serve_status()
+        why = tailscale_problem(status, app_port, port)
+        if why:
+            # unreadable: exit 1, systemd starts it again and it re-checks;
+            # the app or more on Funnel: 78, stays stopped
+            print("Stopping: " + why, file=sys.stderr, flush=True)
+            os._exit(1 if status is None else REFUSED)
+        try:
+            holder["token"] = load_token()
+        except SystemExit:
+            pass                       # keep the last good token
+
+
+def run_http(client: AppClient, port: int) -> None:
+    import logging
+    import threading
+    app_port = client.port
+    for ap in {APP_PORT, app_port}:     # 8756 / the app's own port, and typos of it (8765)
+        if sorted(str(port)) == sorted(str(ap)):
+            refuse(f"port {port} is too close to the app's {ap}")
+    if sys.stderr is None:         # pythonw (start at sign-in): log to a file
+        (home() / "logs").mkdir(parents=True, exist_ok=True)
+        sys.stderr = sys.stdout = open(home() / "logs" / "mcp_connector.log", "a",
+                                       encoding="utf-8", buffering=1)
+    status = serve_status()
+    why = tailscale_problem(status, app_port, port)
+    if why and status is None:          # e.g. at boot, before tailscaled: try again later
+        print(why, file=sys.stderr, flush=True)
+        raise SystemExit(1)
+    if why:
+        refuse(why)
+    holder = {"token": load_token()}
+    host = public_host()
+    from autorundown import tailnet
+    if host is None and tailnet._exe():
+        print("Tailscale has no name for this machine yet (not running or signed out).",
+              file=sys.stderr, flush=True)
+        raise SystemExit(1)
+    client.timeout = 30
+    app = http_app(client, lambda: holder["token"], host, port)
+    threading.Thread(target=_watch, args=(app_port, port, holder), daemon=True).start()
+    import uvicorn
+    logging.getLogger("mcp").setLevel(logging.WARNING)     # no line per request
+    # loopback only: Funnel (on this PC) is the one way in from outside
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+
+
 def main() -> None:
+    import argparse
+    p = argparse.ArgumentParser(description="AutoRundown MCP server")
+    p.add_argument("--http", action="store_true",
+                   help="serve Streamable HTTP on 127.0.0.1 (a claude.ai connector "
+                        "behind Tailscale Funnel) instead of stdio")
+    p.add_argument("--port", type=int, default=int(os.environ.get("AUTORUNDOWN_MCP_PORT",
+                                                                  HTTP_PORT)))
+    p.add_argument("--public-port", type=int, choices=FUNNEL_PORTS, default=443,
+                   help="with --new-token: the Funnel port claude.ai calls (10000 when "
+                        "443 already serves other things on the tailnet)")
+    p.add_argument("--new-token", action="store_true",
+                   help="make a new connector token; settings for claude.ai go to "
+                        "~/.autorundown/mcp_connector.txt (the old token stops working)")
+    p.add_argument("--autostart", choices=("on", "off"),
+                   help="start --http at sign-in (Windows Startup folder)")
+    a = p.parse_args()
+    if a.new_token:
+        print(f"New token. claude.ai settings: {new_token(a.public_port)}")
+        return
+    if a.autostart:
+        set_autostart(a.autostart == "on")
+        print(f"connector at sign-in: {a.autostart}")
+        return
     client = AppClient(os.environ.get("AUTORUNDOWN_URL", DEFAULT_URL))
-    build_server(client).run("stdio")
+    if a.http:
+        run_http(client, a.port)
+    else:
+        build_server(client).run("stdio")
 
 
 if __name__ == "__main__":
