@@ -236,9 +236,9 @@ async def session(url, headers):
 
 try:
     n, text = asyncio.run(session(f"http://127.0.0.1:{PORT}/mcp", AUTH))
-    check("header: 11 tools, find_vehicle works", n == 11 and "car-1" in text)
+    check("header: every tool, find_vehicle works", n == len(mcp_server.TITLES) and "car-1" in text)
     n, text = asyncio.run(session(f"http://127.0.0.1:{PORT}/mcp/{tok}", {"host": HOST}))
-    check("secret path: 11 tools, find_vehicle works", n == 11 and "car-1" in text)
+    check("secret path: every tool, find_vehicle works", n == len(mcp_server.TITLES) and "car-1" in text)
     # a new token takes over in the running connector (AUTORUNDOWN_MCP_WATCH_S=1)
     run("--new-token")
     new = (tmp / "mcp_token").read_text(encoding="utf-8").strip()

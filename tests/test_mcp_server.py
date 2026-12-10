@@ -66,6 +66,19 @@ VEH = [
 ]
 
 
+def _png(w: int, h: int) -> bytes:
+    import io
+    from PIL import Image, ImageDraw
+    im = Image.new("1", (w, h), 1)
+    ImageDraw.Draw(im).rectangle((w // 4, h // 4, w // 2, h // 2), fill=0)
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+PNG = _png(1033, 1461)        # a 1-bit scan, as the W201 pages are
+
+
 class Fake(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -82,7 +95,14 @@ class Fake(BaseHTTPRequestHandler):
                           {"page_no": "2", "doc_id": "car-1", "title": "U"}], 200
         elif path.startswith("/api/page/"):
             body, code = {"page_no": "1", "title": "T", "text": "See [[ref:12::Brake pads]] first.",
-                          "file_path": "C:\\x"}, 200
+                          "images": ["5/411712.png", "5/2.svg"], "file_path": "C:\\x"}, 200
+        elif path.startswith(m.IMAGE_ROUTE + "/"):
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(PNG)))
+            self.end_headers()
+            self.wfile.write(PNG)
+            return
         else:
             body, code = {"ok": True, "file_path": "C:\\x"}, 200
         raw = json.dumps(body).encode()
@@ -115,9 +135,51 @@ for fn, args in calls:
         check(f"{fn.__name__}{args[:2]}: no file_path", "file_path" not in json.dumps(r), json.dumps(r))
     except m.AppError as e:
         check(f"{fn.__name__}{args[:2]}", False, str(e))
+print("-- read_figure --")
+f = m.read_figure(c, "car-1", "1")
+from PIL import Image as _Img  # noqa: E402
+import io as _io  # noqa: E402
+shown = _Img.open(_io.BytesIO(f.png))
+check("a scan comes back as a PNG, long edge 1600", f.png and max(shown.size) == 1600
+      and f.info["of"] == 2 and f.info["figure"] == "5/411712.png", f"{f.info}")
+check("... greyscale, no file_path", shown.mode == "L" and "file_path" not in json.dumps(f.info))
+z = m.read_figure(c, "car-1", "1", "1", [0.1, 0.2, 0.35, 0.4])
+check("a region is cut out and enlarged (at most 4x)",
+      z.info["box"] == [103, 292, 361, 584] and z.info["scale"] == 4.0, f"{z.info}")
+check("by name too", m.read_figure(c, "car-1", "1", "5/411712.png").info["index"] == 1)
+s = m.read_figure(c, "car-1", "1", "2")
+check("an SVG diagram: a note, no picture", s.png is None and "Diagram labels" in s.info["note"])
+n = len(seen)
+for bad, why in (("3", "has 2 figures"), ("0", "has 2 figures"),
+                 ("../../api/settings", "not a figure"), ("5/x.png", "not a figure")):
+    try:
+        m.read_figure(c, "car-1", "1", bad)
+        check(f"figure {bad!r} refused", False)
+    except m.AppError as e:
+        check(f"figure {bad!r} refused", why in str(e), str(e))
+for region in ([0.5, 0.5, 0.51, 0.9], ["a", 0, 1, 1]):
+    try:
+        m.read_figure(c, "car-1", "1", "1", region)
+        check(f"region {region} refused", False)
+    except m.AppError:
+        check(f"region {region} refused", True)
+check("no picture asked for a figure the page doesn't list",
+      not any(p.startswith(m.IMAGE_ROUTE) for _, p in seen[n:]), f"{seen[n:]}")
+try:
+    c._get(m.IMAGE_ROUTE, m.ALLOWED, ["car-1", "x.png"], {})
+    check("pictures only through get_image", False)
+except m.AppError:
+    check("pictures only through get_image", True)
+
+
+def _ok(p: str) -> bool:
+    p = p.split("?")[0]
+    return m._allowed(p) or p.startswith(m.IMAGE_ROUTE + "/")
+
+
 check("only GET sent", all(meth == "GET" for meth, _ in seen), f"{seen}")
-check("only allowed routes", all(m._allowed(p.split("?")[0]) for _, p in seen),
-      f"{[p for _, p in seen if not m._allowed(p.split('?')[0])]}")
+check("only allowed routes", all(_ok(p) for _, p in seen),
+      f"{[p for _, p in seen if not _ok(p)]}")
 check("never /api/ask", not any("/api/ask" in p for _, p in seen))
 check("non-ASCII query sent encoded", any("Drehmoment" in p and "%C2%B0" in p for _, p in seen),
       f"{[p for _, p in seen if 'Drehmoment' in p]}")
@@ -187,6 +249,34 @@ for bad in ("http://192.168.1.5:8756", "http://example.com", "file:///etc/passwd
         check(f"refuses {bad}", False)
     except SystemExit:
         check(f"refuses {bad}", True)
+async def figure_over_stdio() -> None:
+    """read_figure as Claude gets it: a text block, then an image block."""
+    from mcp.client.session import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    params = StdioServerParameters(command=sys.executable, args=[str(ROOT / "mcp_server.py")],
+                                   env={**env, "AUTORUNDOWN_URL": c.base})
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            r = await session.call_tool("read_figure", {"doc_id": "car-1", "page_no": "1",
+                                                        "figure": "1", "region": [0, 0, 0.5, 0.5]})
+            kinds = [x.type for x in r.content]
+            check("read_figure over stdio: text, then a PNG image", kinds == ["text", "image"]
+                  and r.content[1].mime_type == "image/png", f"{kinds}")
+            info = json.loads(r.content[0].text)
+            check("... the text says which figure and how it was cut",
+                  info.get("figure") == "5/411712.png" and info.get("box"), f"{info}")
+            r = await session.call_tool("read_figure", {"doc_id": "car-1", "page_no": "1",
+                                                        "figure": "9"})
+            check("a bad figure is a text error, no image",
+                  [x.type for x in r.content] == ["text"] and "error" in r.content[0].text)
+            r = await session.call_tool("read_page", {"doc_id": "car-1", "page_no": "1"})
+            check("read_page lists the figure names",
+                  json.loads(r.content[0].text).get("figure_names") == ["5/411712.png", "5/2.svg"])
+
+
+asyncio.run(figure_over_stdio())
 fake.shutdown()
 fake.server_close()                      # the port closed: the app is down
 m.RETRY_DELAYS = (0.05, 0.1, 0.2)        # the real ones are 0.5, 1.5, 3 s
@@ -284,7 +374,7 @@ async def drive() -> None:
             check("instructions carry the citation rules",
                   "cite" in (init.instructions or ""), init.instructions or "")
             tools = {t.name: t for t in (await session.list_tools()).tools}
-            check("11 tools", len(tools) == 11, f"{sorted(tools)}")
+            check("12 tools", len(tools) == 12, f"{sorted(tools)}")
             check("all read-only", all(t.annotations and t.annotations.read_only_hint
                                        for t in tools.values()))
             check("every tool: not destructive, idempotent, closed world",
@@ -343,6 +433,18 @@ async def drive() -> None:
                     lp = await call("read_page", doc_id=f150[0]["doc_id"], page_no=lh[0]["page_no"])
                     check("LEMON page text, no [[ref marks",
                           bool(lp.get("text")) and "[[ref:" not in lp["text"], f"{lp}")
+                # the real app's /api/image, through the allow-list: the
+                # sample's diagram is an SVG, so a note comes back
+                for h in lh:
+                    lp = await call("read_page", doc_id=f150[0]["doc_id"], page_no=h["page_no"])
+                    if lp.get("figure_names"):
+                        fig = await call("read_figure", doc_id=f150[0]["doc_id"],
+                                         page_no=h["page_no"])
+                        check("read_figure on the real app: an SVG gives its note",
+                              "note" in fig and "error" not in fig, f"{fig}")
+                        break
+                else:
+                    check("a LEMON sample page has a figure", False, f"{lh}")
 
 
 try:

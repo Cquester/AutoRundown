@@ -210,7 +210,8 @@ python tests/test_lemon_tables.py                 # LEMON cars' Labour times and
 python tests/test_validity.py                     # WIS Validity lines: a wagon gets no sedan-only page, and back (<1 s)
 python tests/test_linux_server.py                 # Linux server: Mercedes folder, Nashorn Java for the VM pull, systemd unit (<1 s)
 python tests/test_tailnet.py                      # this PC's Tailscale name accepted, no other .ts.net name (~2 s)
-python tests/test_mcp_server.py                   # MCP server: GET-only allow-list, no paths, every tool over stdio (~15 s)
+python tests/test_mcp_server.py                   # MCP server: GET-only allow-list, no paths, every tool over stdio, read_figure images (~15 s)
+python tests/test_ocr.py                          # scanned pages' OCR lines: searchable, never a value or a part number's proof (<2 s)
 python tests/test_launcher.py                     # background launcher: always exits after a stop, stacks logged if forced (~20 s)
 python tools/check_js.py                          # index.html's JS parses (needs node)
 python tools/make_icons.py                        # the app's icons (web/icons/), drawn from code
@@ -225,6 +226,8 @@ python tools/build_lemon_catalogue.py <lemon/index.json>  # rebuild the catalogu
 python extractor/parse_links.py                   # rebuild wis_links.sqlite (offline, ~1 min)
 python tools/wis_job_numbers.py --index index.db [--apply]  # add "Job no.: 67-200" to an existing index's WIS pages
 python tools/wis_validity.py --index index.db [--apply]     # WIS Validity lines into page_validity (the server does it once by itself)
+python tools/wis_ocr.py run --index index.db --doc-id <doc>   # OCR a manual's scanned figures -> <corpus>/ocr.sqlite (needs Tesseract or RapidOCR)
+python tools/wis_ocr.py apply --index index.db --doc-id <doc> [--apply]  # its text into the pages as "OCR: " lines; then eval_wis.py
 
 # test environments
 wsl -d Ubuntu -- bash tools/container/box.sh up     # test box (Docker in WSL): admin + phone ports
@@ -337,9 +340,14 @@ boundary.
 
 ## Decisions already made — do not silently undo these
 
-**No OCR.** The archive is HTML, not scans. Spec tables are real `<table>`
-elements. If someone later points this at scanned PDFs, OCR plugs in at the
-importer layer.
+**No OCR -- except WIS's scanned pages, by hand, never a source.** The
+archive is HTML, not scans. Spec tables are real `<table>` elements. The
+W201-era WIS pages are scans, though, and the user asked for OCR on them
+(2026-12-07): `tools/wis_ocr.py` (offline, an engine the user installs)
+adds "OCR: " lines that make a page findable; the answer model, the
+part-number check and the value tabs never read them (`ocr_text.py`,
+`tests/test_ocr.py`). Claude sees the pictures through the MCP server's
+`read_figure`. (`wis-source.md`, "Scanned pages")
 
 **No embeddings.** BM25 + Claude-generated search terms. Manual text is dense
 with exact tokens (`3.5L`, `coil-on-plug`, part numbers) where BM25 wins, and
@@ -738,7 +746,8 @@ in `docs/notes/`. The ones most likely to be undone by accident:
   the user: "only on this computer for now"; from outside it would be a
   connector, later). `mcp_server.py` asks the running app's routes, so
   it gets the same filtering; it does not read the index itself. A loopback
-  request is admin, so it sends GET only, to `ALLOWED`. Never add a POST,
+  request is admin, so it sends GET only, to `ALLOWED` (plus `/api/image`
+  for `read_figure`, only for a figure the page lists). Never add a POST,
   `/api/ask` or an admin route there. `_verify_citations` doesn't run on
   Claude's own answers; `INSTRUCTIONS` carry the rules. Not in the MSI
   (`mcp` is a dev requirement). `tests/test_mcp_server.py`. (`shop-network.md`)

@@ -4644,9 +4644,10 @@ function pageText(p, doc) {
   const wis = p.doc_type !== 'parts' && WIS_SOURCE.test(owner?.source_name || '');
   // WIS pages end with the text read out of their diagrams ("Diagram
   // labels: N26/15 X63/4 ...") and the figure numbers. That is there to be
-  // searched, not read -- the diagram itself is on the page.
+  // searched, not read -- the diagram itself is on the page. So are a
+  // scan's machine-read "OCR: " lines (ocr_text.py): the scan is shown.
   if (wis) body = body.split('\n')
-    .filter(l => !/^(Diagram labels|Figures): /.test(l)).join('\n');
+    .filter(l => !/^(Diagram labels|Figures|OCR): /.test(l)).join('\n');
   // WIS redrawn from its layout, a LEMON / folder page as its own HTML
   return {body, wis, orig: p.has_original ?? wis};
 }

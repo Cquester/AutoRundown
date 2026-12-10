@@ -459,7 +459,9 @@ python ask.py --list
 
 `mcp_server.py` lets Claude Desktop or Claude Code **on this PC** look
 things up in your library: find a car (by name, year, VIN or FIN), search
-its manuals and parts, read a page, and get the job's torque values,
+its manuals and parts, read a page, look at a page's figures as images
+(a scanned page or a wiring diagram, zoomed into a region if the print is
+small), and get the job's torque values,
 fluids, labour times, service schedule, bulletins and your question
 history. It asks the running app (http://127.0.0.1:8756), so Claude sees
 what the web page shows, filtered to the car. It is **read-only and free**:
@@ -470,7 +472,7 @@ as printed, but the app's own citation check runs only inside Ask, so
 check what Claude tells you against the page.
 
 ```bash
-pip install "mcp>=2.3,<3"
+pip install "mcp>=2.3,<3" pillow
 # Claude Code:
 claude mcp add autorundown -- python C:\path\to\AutoRundown\mcp_server.py
 ```

@@ -767,7 +767,7 @@ def value_lines(conn: sqlite3.Connection, page_uid: str, kind: str, query: str,
         line = " ".join(raw.split())
         if not line or line.startswith(("Applies to:", "Noted in the manual:", "Validity:",
                                         "Diagram labels:", "Figures:", "Refer to:",
-                                        "Job no.:")):
+                                        "Job no.:", "OCR:")):   # OCR: never a value
             continue
         # A table row printed over two lines keeps its label and its tail: the
         # Honda's "| D17A2, D17A6 engines | Oil change, | 3.5 l |" goes on
