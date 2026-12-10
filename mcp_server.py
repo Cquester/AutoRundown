@@ -22,9 +22,7 @@ import json
 import os
 import re
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from typing import Any
 
 DEFAULT_URL = "http://127.0.0.1:8756"
@@ -35,6 +33,20 @@ ALLOWED = ("/api/vehicles", "/api/search", "/api/page", "/api/manual/contents",
            "/api/wis/service", "/api/wis/bulletins", "/api/history")
 MAX_CARS = 20
 MAX_TEXT = 40_000      # a page's text sent to Claude, characters
+SERVER_VERSION = "1.1.0"   # this MCP server's own version (not the app's)
+TITLES = {
+    "find_vehicle": "Find a vehicle",
+    "search_manual": "Search the manuals",
+    "read_page": "Read a manual page",
+    "manual_contents": "Manual contents",
+    "job_values": "Torque and capacity values for a job",
+    "fluids": "Fluids and capacities",
+    "labour_times": "Labour times",
+    "service_schedule": "Service schedule",
+    "bulletins": "Service bulletins",
+    "history": "Question history",
+    "history_entry": "One stored question and answer",
+}
 BUSY_CALLS = 4         # tools asking the app at the same time
 BUSY_WAIT = 30         # seconds a call waits for one of those slots
 
@@ -104,28 +116,139 @@ def _strip_paths(x: Any) -> Any:
     return x
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect is never followed: it would skip the ALLOWED check."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+CONNECT_TIMEOUT = 3.0          # a dead app fails fast ...
+READ_TIMEOUT = 45.0            # ... but a real search (1-4 s, more when cold) isn't cut off
+RETRY_DELAYS = (0.5, 1.5, 3.0)  # app not answering: 4 tries over ~5 s, then the error
+START_WAIT = 30.0              # after starting the app (Linux), how long to wait for it
 
 
-# loopback only: no system proxy (HTTP_PROXY), no redirects
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+class _Down(Exception):
+    """No connection to the app (refused, or no answer to connect): retried."""
+
+
+class _Dropped(Exception):
+    """Connected, but the app closed it before answering: retried."""
+
+
+class _Slow(Exception):
+    """Connected and asked, but no answer within READ_TIMEOUT: not retried
+    (the same search would be just as slow)."""
+
+
+def _log(msg: str) -> None:
+    """A line in the log (journal / Claude's MCP log). Never stdout: in
+    stdio mode stdout is the protocol."""
+    print(f"autorundown-mcp: {msg}", file=sys.stderr, flush=True)
+
+
+def app_unit_enabled() -> bool:
+    """Linux: is the app the systemd user service install.sh set up?"""
+    import shutil
+    import subprocess
+    if not sys.platform.startswith("linux") or not shutil.which("systemctl"):
+        return False
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-enabled", "autorundown.service"],
+                           capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() == "enabled"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def start_app() -> bool:
+    """Start the app's systemd user service (Linux, install.sh's unit only).
+    True if it was asked to start. Never on Windows: there the app is the
+    tray app the user starts, and its absence is reported instead."""
+    import subprocess
+    if os.environ.get("AUTORUNDOWN_MCP_AUTOSTART", "1") == "0" or not app_unit_enabled():
+        return False
+    try:
+        r = subprocess.run(["systemctl", "--user", "start", "autorundown.service"],
+                           capture_output=True, text=True, timeout=20)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 class AppClient:
-    def __init__(self, base_url: str, timeout: float = 60):
+    """GETs to the app on loopback, nothing else: no redirect followed (it
+    would skip ALLOWED), no system proxy (http.client uses none)."""
+
+    def __init__(self, base_url: str, timeout: float = READ_TIMEOUT,
+                 connect_timeout: float = CONNECT_TIMEOUT, autostart: bool = False):
         self.base = check_url(base_url)
         self.timeout = timeout
+        self.connect_timeout = connect_timeout
+        self.autostart = autostart
+        self._started_at = 0.0
 
     @property
     def port(self) -> int:
         u = urllib.parse.urlsplit(self.base)
         return u.port or (443 if u.scheme == "https" else 80)
 
+    def up(self) -> bool:
+        """Health check: does anything accept a connection on the app's port?"""
+        import socket
+        u = urllib.parse.urlsplit(self.base)
+        try:
+            socket.create_connection((u.hostname, self.port), self.connect_timeout).close()
+            return True
+        except OSError:
+            return False
+
+    def _once(self, target: str) -> tuple[int, str, bytes]:
+        import http.client
+        import socket
+        u = urllib.parse.urlsplit(self.base)
+        cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        conn = cls(u.hostname, self.port, timeout=self.connect_timeout)
+        try:
+            try:
+                conn.connect()
+            except OSError as e:
+                raise _Down(type(e).__name__) from None
+            conn.sock.settimeout(self.timeout)
+            try:
+                conn.request("GET", target, headers={"Accept": "application/json"})
+                r = conn.getresponse()
+                return r.status, r.reason, r.read()
+            except (socket.timeout, TimeoutError):
+                raise _Slow() from None
+            except (http.client.RemoteDisconnected, ConnectionError, http.client.IncompleteRead) as e:
+                raise _Dropped(type(e).__name__) from None
+        finally:
+            conn.close()
+
+    def _fetch(self, target: str) -> tuple[int, str, bytes]:
+        """One answer from the app: retried with backoff while it is down or
+        drops the connection; on Linux the app's service is started once (at
+        most once a minute) if it is still down."""
+        import time
+        last: Exception | None = None
+        for delay in (0.0,) + RETRY_DELAYS:
+            if delay:
+                time.sleep(delay)
+            try:
+                return self._once(target)
+            except (_Down, _Dropped) as e:
+                last = e
+        if isinstance(last, _Down) and self.autostart \
+                and time.monotonic() - self._started_at > 60 and start_app():
+            self._started_at = time.monotonic()
+            _log("the app wasn't running: started autorundown.service")
+            end = time.monotonic() + START_WAIT
+            while time.monotonic() < end and not self.up():
+                time.sleep(1)
+            try:
+                return self._once(target)
+            except (_Down, _Dropped) as e:
+                last = e
+        raise last
+
     def get(self, route: str, *segments: Any, **params: Any) -> Any:
         """GET `route` (one of ALLOWED) + `segments`, each checked and quoted."""
+        import time
         if route not in ALLOWED:
             raise AppError(f"not a route this server may use: {route}")
         path = "/".join([route] + [_segment(x) for x in segments])
@@ -134,20 +257,37 @@ class AppClient:
         q = [(k, str(v).lower() if isinstance(v, bool) else str(v))
              for k, vals in params.items() if vals is not None
              for v in (vals if isinstance(vals, (list, tuple)) else [vals])]
-        url = self.base + path + ("?" + urllib.parse.urlencode(q) if q else "")
-        req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
+        target = path + ("?" + urllib.parse.urlencode(q) if q else "")
+        t0 = time.monotonic()
         try:
-            with _OPENER.open(req, timeout=self.timeout) as r:
-                return _strip_paths(json.loads(r.read().decode("utf-8")))
-        except urllib.error.HTTPError as e:
+            status, reason, body = self._fetch(target)
+        except _Down:
+            msg = (f"AutoRundown isn't running at {self.base} (no connection after "
+                   f"{len(RETRY_DELAYS) + 1} tries over ~{sum(RETRY_DELAYS):.0f} s). "
+                   + ("Start it: systemctl --user start autorundown"
+                      if sys.platform.startswith("linux") else "Start it from the Start menu."))
+            _log(f"{route} failed after {time.monotonic() - t0:.1f} s: not running")
+            raise AppError(msg) from None
+        except _Dropped as e:
+            _log(f"{route} failed after {time.monotonic() - t0:.1f} s: connection dropped ({e})")
+            raise AppError(f"AutoRundown dropped the connection for {route} "
+                           f"{len(RETRY_DELAYS) + 1} times -- try again shortly.") from None
+        except _Slow:
+            _log(f"{route} timed out after {time.monotonic() - t0:.1f} s")
+            raise AppError(f"AutoRundown didn't answer {route} within {self.timeout:.0f} s "
+                           "-- try a narrower search.") from None
+        if 300 <= status < 400:
+            raise AppError(f"AutoRundown said {status}: redirect refused")
+        if status >= 400:
             try:
-                detail = json.loads(e.read().decode("utf-8")).get("detail")
+                detail = json.loads(body.decode("utf-8")).get("detail")
             except (ValueError, AttributeError):
                 detail = None
-            raise AppError(f"AutoRundown said {e.code}: {detail or e.reason}") from None
-        except (urllib.error.URLError, OSError):
-            raise AppError(f"AutoRundown isn't running at {self.base} -- "
-                           "start it from the Start menu.") from None
+            raise AppError(f"AutoRundown said {status}: {detail or reason}")
+        try:
+            return _strip_paths(json.loads(body.decode("utf-8")))
+        except ValueError:
+            raise AppError(f"AutoRundown sent something that isn't JSON for {route}") from None
 
 
 # --- finding a car -----------------------------------------------------------
@@ -402,8 +542,8 @@ def build_server(client: AppClient):
     from mcp.server.mcpserver import MCPServer
     from mcp.types import ToolAnnotations
 
-    srv = MCPServer("autorundown", instructions=INSTRUCTIONS)
-    ro = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+    srv = MCPServer("autorundown", title="AutoRundown", version=SERVER_VERSION,
+                    instructions=INSTRUCTIONS)
 
     import threading
     # at most BUSY_CALLS tools ask the app at once: a token holder can't tie
@@ -431,7 +571,12 @@ def build_server(client: AppClient):
                                         return_annotation=str)
         run.__annotations__ = {**{k: v for k, v in fn.__annotations__.items()
                                   if k not in ("client", "return")}, "return": str}
-        srv.tool(annotations=ro, structured_output=False)(run)
+        # every tool is a lookup: reads only, changes nothing, the same
+        # question gives the same answer, and it asks only this shop's app
+        title = TITLES[fn.__name__]
+        srv.tool(title=title, structured_output=False, annotations=ToolAnnotations(
+            title=title, read_only_hint=True, destructive_hint=False,
+            idempotent_hint=True, open_world_hint=False))(run)
         return fn
 
     find_vehicle.__doc__ = (
@@ -474,8 +619,9 @@ def build_server(client: AppClient):
 #   python mcp_server.py --new-token        token + connector settings -> ~/.autorundown
 #   python mcp_server.py --http             127.0.0.1:8795, path /mcp (loopback only)
 #   tailscale funnel --bg 8795              https://<pc>.<tailnet>.ts.net -> 8795
-#     (--https=10000 when 443 already serves tailnet-only things: Funnel opens
-#     the whole port, every path on it; --new-token --public-port 10000)
+#     on a Tailscale node of the connector's own (Linux:
+#     autorundown-tailscale.service): claude.ai calls Funnel on 443 only,
+#     and Funnel on a name that serves anything else publishes that too
 #   python mcp_server.py --autostart on     start --http at sign-in (Windows);
 #     on Linux: packaging/linux/autorundown-connector.service (install.sh)
 #
@@ -519,14 +665,26 @@ def load_token() -> str:
     return t
 
 
+def ts_socket() -> str | None:
+    """The connector's own Tailscale node, when it has one (Linux,
+    packaging/linux/autorundown-tailscale.service): the socket of that
+    second, userspace tailscaled. AUTORUNDOWN_MCP_TS_SOCKET, else
+    $XDG_RUNTIME_DIR/autorundown-ts.sock if it is there."""
+    s = os.environ.get("AUTORUNDOWN_MCP_TS_SOCKET", "").strip()
+    if not s and os.environ.get("XDG_RUNTIME_DIR"):
+        s = os.path.join(os.environ["XDG_RUNTIME_DIR"], "autorundown-ts.sock")
+    return s if s and os.path.exists(s) else None
+
+
 def public_host() -> str | None:
-    """AUTORUNDOWN_MCP_PUBLIC_HOST, else this PC's own MagicDNS name, asked
-    from Tailscale (tailnet.py), never a pattern."""
+    """AUTORUNDOWN_MCP_PUBLIC_HOST, else the MagicDNS name of the connector's
+    own node (ts_socket), else this machine's; asked from Tailscale
+    (tailnet.py), never a pattern."""
     h = os.environ.get("AUTORUNDOWN_MCP_PUBLIC_HOST", "").strip().lower()
     if h:
         return h
     from autorundown import tailnet
-    return next((n for n in tailnet.ask() if "." in n), None)
+    return next((n for n in tailnet.ask(socket=ts_socket()) if "." in n), None)
 
 
 REFUSED = 78           # exit code of a refusal (EX_CONFIG): systemd doesn't restart it
@@ -613,7 +771,30 @@ def funnel_exposes(status: dict, port: int) -> list[str]:
     return out
 
 
-def serve_status() -> dict | None:
+def serve_statuses() -> list[dict | None]:
+    """Serve/Funnel setups to check: this machine's tailscaled, and the
+    connector's own node's when it has one. Both must keep the app off and
+    publish nothing but the connector."""
+    sock = ts_socket()
+    return [serve_status()] + ([serve_status(sock)] if sock else [])
+
+
+def tailscale_problems(app_port: int, port: int) -> tuple[str | None, bool]:
+    """(why the connector must not run, or None; whether that is only an
+    unreadable setup, which is worth retrying)."""
+    statuses = serve_statuses()
+    for st in statuses:
+        why = tailscale_problem(st, app_port, port)
+        if why and st is not None:
+            return why, False
+    for st in statuses:
+        why = tailscale_problem(st, app_port, port)
+        if why:
+            return why, True
+    return None, False
+
+
+def serve_status(socket: str | None = None) -> dict | None:
     """`tailscale serve status --json`: {} with no Tailscale installed, None
     when it is installed but can't be read (not running, no rights, junk) --
     a check that can't see Serve must not pass."""
@@ -623,7 +804,8 @@ def serve_status() -> dict | None:
     if not exe:
         return {}
     try:
-        out = subprocess.run([exe, "serve", "status", "--json"], capture_output=True,
+        out = subprocess.run([exe] + (["--socket", socket] if socket else [])
+                             + ["serve", "status", "--json"], capture_output=True,
                              timeout=10, creationflags=tailnet.NO_WINDOW)
         if out.returncode != 0:
             return None
@@ -645,7 +827,7 @@ def tailscale_problem(status: dict | None, app_port: int, port: int) -> str | No
     extra = funnel_exposes(status, port)
     if extra:
         return ("Tailscale Funnel also publishes " + ", ".join(extra) + ": give the "
-                "connector a Funnel port of its own (--https=10000) and turn Funnel off "
+                "connector a Tailscale node of its own (autorundown-tailscale.service) and turn Funnel off "
                 "there (tailscale serve status).")
     return None
 
@@ -728,13 +910,12 @@ def _watch(app_port: int, port: int, holder: dict) -> None:
     import time
     while True:
         time.sleep(WATCH_S)
-        status = serve_status()
-        why = tailscale_problem(status, app_port, port)
+        why, unreadable = tailscale_problems(app_port, port)
         if why:
             # unreadable: exit 1, systemd starts it again and it re-checks;
             # the app or more on Funnel: 78, stays stopped
             print("Stopping: " + why, file=sys.stderr, flush=True)
-            os._exit(1 if status is None else REFUSED)
+            os._exit(1 if unreadable else REFUSED)
         try:
             holder["token"] = load_token()
         except SystemExit:
@@ -752,9 +933,8 @@ def run_http(client: AppClient, port: int) -> None:
         (home() / "logs").mkdir(parents=True, exist_ok=True)
         sys.stderr = sys.stdout = open(home() / "logs" / "mcp_connector.log", "a",
                                        encoding="utf-8", buffering=1)
-    status = serve_status()
-    why = tailscale_problem(status, app_port, port)
-    if why and status is None:          # e.g. at boot, before tailscaled: try again later
+    why, unreadable = tailscale_problems(app_port, port)
+    if why and unreadable:              # e.g. at boot, before tailscaled: try again later
         print(why, file=sys.stderr, flush=True)
         raise SystemExit(1)
     if why:
@@ -766,7 +946,6 @@ def run_http(client: AppClient, port: int) -> None:
         print("Tailscale has no name for this machine yet (not running or signed out).",
               file=sys.stderr, flush=True)
         raise SystemExit(1)
-    client.timeout = 30
     app = http_app(client, lambda: holder["token"], host, port)
     threading.Thread(target=_watch, args=(app_port, port, holder), daemon=True).start()
     import uvicorn
@@ -784,8 +963,8 @@ def main() -> None:
     p.add_argument("--port", type=int, default=int(os.environ.get("AUTORUNDOWN_MCP_PORT",
                                                                   HTTP_PORT)))
     p.add_argument("--public-port", type=int, choices=FUNNEL_PORTS, default=443,
-                   help="with --new-token: the Funnel port claude.ai calls (10000 when "
-                        "443 already serves other things on the tailnet)")
+                   help="with --new-token: the Funnel port in the URL (claude.ai calls "
+                        "443 only)")
     p.add_argument("--new-token", action="store_true",
                    help="make a new connector token; settings for claude.ai go to "
                         "~/.autorundown/mcp_connector.txt (the old token stops working)")
@@ -799,7 +978,8 @@ def main() -> None:
         set_autostart(a.autostart == "on")
         print(f"connector at sign-in: {a.autostart}")
         return
-    client = AppClient(os.environ.get("AUTORUNDOWN_URL", DEFAULT_URL))
+    # on Linux, a stopped app service is started once before giving up
+    client = AppClient(os.environ.get("AUTORUNDOWN_URL", DEFAULT_URL), autostart=True)
     if a.http:
         run_http(client, a.port)
     else:
