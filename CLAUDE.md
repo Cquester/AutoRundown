@@ -7,7 +7,7 @@ context: what is already decided, what is already tried, and what will break.
 
 **Status: working end to end.** Importers (LEMON HTML, Mercedes WIS via
 `records`, plain folders), index, retrieval, AI query layer (four providers), web UI with
-Shop setup, shop-network access, Windows MSI (built on the PC), CI, "Add a
+Shop setup, shop-network access, Windows MSI (built by CI), CI, "Add a
 car" from LEMON's zip (the app opens LEMON's page, the user saves the zip,
 the app imports it), one car from Operation CHARM's torrent (shown again
 2026-12-05: a 2013 Corolla in ~40 min once an upload-overhead throttle was
@@ -74,14 +74,21 @@ user: "main merges are creating msi and creating new releases"). Only
 GitHub's own actions and `ALLOWED_ACTIONS` in `github_setup.py` may run --
 a new third-party action must be added there and applied, or the whole run
 fails at startup. Still run every CI check in a test box
-(`box.sh check <name>`) before pushing.
+(`remote.sh box check <name>`) before pushing.
 
-**After a PR is merged to `main`, build and install the MSI on this PC**
-(the user, 2026-10-23). From an up-to-date `main`:
-`packaging\windows\build.ps1`, then `msiexec /i dist\AutoRundown-<ver>.msi
-AUTOSTART=1 /passive`; steps in `docs/notes/windows-installer.md`. (Once CI
-publishes the release, its MSI is the same build.) A new version is its own
-bump PR (`autorundown/__init__.py`), merged only with the user's OK.
+**AutoRundown runs on the Ubuntu server, never on the PC** (the user,
+2026-12-05 and 2026-12-12: "We dont install or keep autorundown installed
+on this pc. Everything is on the ubuntu server ... You are responsible to
+keep my pc clean from anything you have done."). The server is
+`ubuntuserver` (SSH, user `cquester`), the app is the checkout
+`~/AutoRundown`, run as the systemd user unit `autorundown` on port 8756.
+**After a PR is merged to `main`, update the server**:
+`ssh ubuntuserver 'cd ~/AutoRundown && git pull --ff-only && bash packaging/linux/install.sh'`,
+then check it answers on 8756. Never build or install the MSI on the PC
+(CI builds it and the release for other people), never start the app, a
+`dev.py` or Docker/WSL on the PC, and leave no index, `~/.autorundown`,
+Mercedes data, Docker image or build output behind on it. A new version is
+its own bump PR (`autorundown/__init__.py`), merged only with the user's OK.
 
 **A new free test goes in `tests/` and in the "Test suites" loop in
 `.github/workflows/ci.yml`** -- or, if it drives a browser (Playwright), as
@@ -108,33 +115,38 @@ the absolute path of whichever machine built it.
 
 ## Testing a change: start here
 
-Three places to test, each for one job. **All free**; none can spend API
-credit.
+Testing runs **on the Ubuntu server** (since 2026-12-12), driven from the
+PC by `tools/container/remote.sh` (Git Bash), which sends a copy of the
+working tree (uncommitted edits too) to a throwaway folder there each time.
+**All free**; none can spend API credit.
 
-1. **Quick checks on the PC**: the free suites (`python tests/test_records.py`
-   etc.) and `eval.py` / `eval_wis.py` against the real index (read-only).
-   No server needed.
-2. **A test box for anything "like a user", and for every agent**:
-   `wsl -d Ubuntu -- bash tools/container/box.sh up` starts your own copy of
-   the app in Docker, with sample data, no network, nothing of the user's.
-   **Ask works there for free**: a fake Anthropic API in the box
+1. **A test box for every change, every CI check and every agent**:
+   `bash tools/container/remote.sh box up` starts your own copy of the app
+   in Docker on the server, with sample data, no network, nothing of the
+   user's. **Ask works there for free**: a fake Anthropic API in the box
    (`tools/fake_anthropic.py`) answers from the passages the app sends.
    Keep the `BOX name=… admin=… phone=…` line it prints: **admin** is "this
-   PC", **phone** is a mechanic's phone. `box.sh check <name>` runs every
-   CI check inside it; `down <name>` when finished -- your box only,
-   several chats share this PC. Hand agents the `BOX` line; QA agents read
-   `.claude/qa/RUNBOOK.md`. **How-to and rules: `tools/container/README.md`.**
-   WSL stops (and the box with it) a few seconds after the last Windows
-   command: while using a box, keep a background
-   `wsl.exe -d Ubuntu --exec sleep infinity` running. A box is a snapshot of
-   the working tree: after changing code, `down` and `up` again.
+   PC", **phone** is a mechanic's phone; `remote.sh tunnel <name>` (in the
+   background) puts both on the PC's localhost for the browser pane.
+   `remote.sh box check <name>` runs every CI check inside it, `remote.sh
+   box exec <name> python tests/test_records.py` one suite; `box down
+   <name>` when finished -- your box only, several chats share the server.
+   Hand agents the `BOX` line; QA agents read `.claude/qa/RUNBOOK.md`.
+   **How-to and rules: `tools/container/README.md`.** A box is a snapshot
+   of the working tree: after changing code, `down` and `up` again.
+2. **The real index, read-only**: `bash tools/container/remote.sh run python
+   eval_wis.py` (or `eval.py`) runs a copy of the branch with the live app's
+   venv against the live index. Free, read-only commands only.
 3. **Windows Sandbox for the installer** (`tools/sandbox/start.ps1`): the
-   real MSI on a clean Windows, when packaging, the wizard or the tray
-   changed.
+   real MSI on a clean, throwaway Windows, only when packaging, the wizard
+   or the tray changed. It is the one test on the PC, and it leaves nothing
+   behind (delete `.sandbox/` after).
 
-Never test against the real server (port 8756), the real index or
-`~/.autorundown` by starting servers on the PC: use a box. Show the user a
-change by giving them the box's admin (or phone) address.
+Never test against the live app (port 8756 on the server), its index or its
+`~/.autorundown`, and never run the free suites, `dev.py` or a server on the
+PC: use a box. Show the user a change by giving them the box's admin (or
+phone) address through the tunnel. When you finish: `box down`, stop the
+tunnel, `remote.sh clean` after an image build.
 **The user prefers local sessions to cloud sessions (2026-10-09): never start
 a cloud session or remote agent without asking.**
 
@@ -230,14 +242,16 @@ python tools/wis_ocr.py run --index index.db --doc-id <doc>   # OCR a manual's s
 python tools/wis_ocr.py apply --index index.db --doc-id <doc> [--apply]  # its text into the pages as "OCR: " lines; then eval_wis.py
 
 # test environments
-wsl -d Ubuntu -- bash tools/container/box.sh up     # test box (Docker in WSL): admin + phone ports
-wsl -d Ubuntu -- bash tools/container/box.sh check <name>  # every CI check inside it (~35 s)
-wsl -d Ubuntu -- bash tools/container/server_test.sh [--ubuntu 24.04]  # install.sh on a systemd+SSH Ubuntu container (needs network, ~3 min)
+bash tools/container/remote.sh box up              # test box (Docker on ubuntuserver): admin + phone ports
+bash tools/container/remote.sh tunnel <name>       # its ports on the PC's localhost (background)
+bash tools/container/remote.sh box check <name>    # every CI check inside it (~35 s)
+bash tools/container/remote.sh box down <name>     # when finished; `remote.sh clean` after an image build
+bash tools/container/remote.sh run python eval_wis.py   # FREE, read-only, the live index on the server
+bash tools/container/remote.sh server-test [--ubuntu 24.04]  # install.sh on a systemd+SSH Ubuntu container (needs network, ~3 min)
 powershell -File tools/sandbox/start.ps1 [-Source] # fresh install in Windows Sandbox, :18756
 ```
 
-**`python dev.py` is what a test box runs** (on the PC only for a quick look
-when Docker/WSL is unavailable). It builds sample data (invented text) into
+**`python dev.py` is what a test box runs** (never on the PC). It builds sample data (invented text) into
 `.dev/`, runs with its own `AUTORUNDOWN_HOME` there and serves on
 localhost:8757, so the real index, spend log and the real server on 8756 are
 never touched. It drops every provider's `*_API_KEY` / `*_BASE_URL`, so Ask
@@ -777,20 +791,26 @@ predates the end-view format. Features here degrade quietly by design.
 
 ## Verifying changes
 
+Everything here runs on the server (see "Testing a change"): the evals
+through `remote.sh run`, the rest in a box through `remote.sh box exec` /
+`box check`.
+
 1. `python eval.py` — free, catches indexing/ranking/dedup/variant regressions
    on the F-150. `python eval_wis.py` — free, 28 WIS/EPC cases (~20 s): expected
    DokIDs plus wrong-vehicle guards that read page *text*. Guards that fail
    today are a ratchet (`KNOWN_BAD` ceilings): more offenders fails the run,
    fewer prints IMPROVED — lower the ceiling when it does.
 2. The free suites in `tests/`, or all of CI at once in a test box
-   (`box.sh check <name>`).
+   (`remote.sh box check <name>`).
 3. For UI work: drive a test box with the browser tools, and inject
    payloads into `renderAnswer()` rather than paying for answers.
    After any change to the vehicle picker (`#carInput`, Browse, VIN, the
    variant menu, `loadVehicles`, the recent-cars list -- that one also
    `python tests/test_car_history.py`): `python tests/test_ui_picks.py` — free,
-   ~3 min, needs `pip install -r requirements-dev.txt` (Playwright; it drives
-   the installed Edge/Chrome). It loads the real page against the index
+   ~3 min, Playwright: run it in a box (`remote.sh box exec <name> python
+   tests/test_ui_picks.py`, the sample index). A run against the real index
+   would need Playwright on the server outside the live venv -- not set up;
+   ask the user first. It loads the real page against the index
    (opened `mode=ro`; `--index` to point elsewhere), makes every pick the UI
    can make — typed queries, VIN and FIN, Browse + reload, every one-line
    suggestion (~2,500), every Variant option (~1,300), every US VIN prefix
@@ -977,6 +997,14 @@ Still open, in rough order of value:
 
 Done since 2026-10-12: the sedan/wagon split is in the real index (99 wagon
 variants), and so is EPC (2026-10-23).
+
+**The live app is on the Ubuntu server** (since 2026-12-05): its index is
+the server's `~/.autorundown/index.db` and its Mercedes data
+`~/Mercedes Documents/`. On 2026-12-12 the PC's last install (0.1.15), its
+`~/.autorundown`, `%LOCALAPPDATA%\AutoRundown\Mercedes data` (186 GB), WSL
+and Docker were removed; the PC keeps only this repo and the
+`Mercedes_Ultimate_207` VirtualBox VM (the user's, kept for now). What
+follows describes the Windows install, for other people's PCs.
 
 **The installed app's live index is `~/.autorundown/index.db`** (the
 default, since the fresh start on 2026-10-29; `config.json` `index_path`

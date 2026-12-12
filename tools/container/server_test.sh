@@ -3,7 +3,8 @@
 # a few minutes (most of it pip). Needs network (apt for the image, pip in
 # the container), unlike a test box.
 #
-#   wsl -d Ubuntu -- bash tools/container/server_test.sh [--keep] [--ubuntu 24.04]
+#   bash tools/container/remote.sh server-test [--keep] [--ubuntu 24.04]   # from the PC
+#   bash tools/container/server_test.sh [--keep] [--ubuntu 24.04]          # on a Docker host
 #
 # The server (tools/container/server/Dockerfile) runs systemd and sshd; the
 # test signs in over SSH as `shop` (no sudo) and, like a person would:

@@ -1,6 +1,6 @@
 #!/bin/bash
-# AutoRundown test boxes: throwaway Linux containers (Docker in WSL) that
-# hold a COPY of this checkout and run it -- the app serving sample data,
+# AutoRundown test boxes: throwaway Linux containers (Docker on the Ubuntu
+# test server) that hold a COPY of this checkout and run it -- the app serving sample data,
 # plus everything its tests need. The box never sees this PC's files, the
 # real index, settings or spend log, has no API key, and no outbound network.
 # Nothing in it needs a sign-in.
@@ -13,8 +13,9 @@
 #                                        mechanic's phone gets (no Shop setup,
 #                                        sign-in codes, admin pages refused)
 #
-# From Windows (PowerShell / Git Bash), prefix with `wsl -d Ubuntu -- bash`:
-#   wsl -d Ubuntu -- bash tools/container/box.sh build
+# From the PC, run it on the server with `bash tools/container/remote.sh box`
+# (it sends a copy of this tree there first; remote.sh says how):
+#   bash tools/container/remote.sh box build
 #   ...                       box.sh up [NAME] [--port N]   # prints its name + addresses
 #   ...                       box.sh check NAME             # every CI check, inside (~35 s)
 #   ...                       box.sh exec NAME python tests/test_records.py
@@ -22,7 +23,7 @@
 #   ...                       box.sh list | down NAME | down --all
 #
 # Several chats can test at once: each `up` takes the next free pair of
-# ports from 18800 (checked in Docker, WSL and Windows; two `up`s at the
+# ports from 18800 (checked in Docker and on the host; two `up`s at the
 # same moment can't take the same pair) and, without a NAME, names the box
 # after its port (box-18800). Use the name `up` printed for everything else.
 # Its last line is machine-readable:  BOX name=box-18800 admin=... phone=...
@@ -59,12 +60,13 @@ FIRST_PORT=18800
 WIN_LISTENING=""
 
 port_taken() {
-    # in use by a box (running or not), by anything in WSL, or on Windows --
-    # WSL forwards localhost:<port> to Windows, where something else may own it
+    # in use by a box (running or not), by anything on this host, or -- when
+    # this runs in WSL, which forwards localhost:<port> -- on Windows
     local p="$1"
     docker ps -a --filter label=autorundown-box=1 --format '{{.Label "ar.ports"}}' \
         | tr ',' '\n' | grep -qx "$p" && return 0
     ss -ltnH "sport = :$p" 2> /dev/null | grep -q . && return 0
+    command -v cmd.exe > /dev/null || return 1
     [ -z "$WIN_LISTENING" ] && WIN_LISTENING="$(cmd.exe /c netstat -ano -p tcp 2> /dev/null \
         | tr -d '\r' | awk '$4 == "LISTENING" {print $2}' | sed 's/.*://' | sort -u | tr '\n' ' ')"
     [[ " $WIN_LISTENING " == *" $p "* ]]
@@ -95,8 +97,7 @@ cmd_up() {
             port=$((port + 2)); continue
         fi
         box="ar-${name:-box-$port}"
-        # --restart: WSL stops its VM (and Docker) soon after the last Windows
-        # command ends; when it starts again the box comes back by itself
+        # --restart: a box comes back by itself after Docker or the host restarts
         if ! docker create --name "$box" --label autorundown-box=1 \
                 --label "ar.ports=$port,$((port + 1))" \
                 --restart unless-stopped \
