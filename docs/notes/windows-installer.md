@@ -75,6 +75,12 @@ browser tab and home screen get `/favicon.ico` and `/icons/` (public paths:
 the sign-in screen has a tab icon). `windows-msi.yml` checks the file is
 installed and the Start-menu shortcut has an icon.
 
+**Since 2026-12-05 the MSI is never built or installed on the user's PC**:
+the app runs on the Ubuntu server, and after a merge the server is updated
+(`git pull` + `packaging/linux/install.sh`; CLAUDE.md). CI builds the MSI
+and the release for other people. The 0.1.15 install left on the PC was
+removed on 2026-12-12. The paragraph below is history.
+
 **The MSI was built on the PC, not in CI, 2026-10-23 to 2026-10-29** (the user: "let not
 build msi in the workflow. All claude sessions upon a successful merge to
 main, will run their version of msi locally"). After its PR is merged to
@@ -166,7 +172,7 @@ macOS/Linux run from source (README), by the user's decision.
 - **Both workflows are disabled on GitHub since 2026-10-23** (`gh workflow
   disable`; the private repo hit its Actions billing limit, and the user
   will turn them back on when the repo goes public: `gh workflow enable CI`).
-  Until then the same checks run locally, `box.sh check <name>` in a test
+  Until then the same checks run locally, `remote.sh box check <name>` in a test
   box. What follows describes the workflows as they run when enabled.
 - **CI is `.github/workflows/ci.yml`** (2026-10-11, the user's design):
   every PR runs lint (`ruff --select F`), `tools/check_js.py`, the free

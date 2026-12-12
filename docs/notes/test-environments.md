@@ -85,3 +85,24 @@ edit the `.sh` files with the Write/Edit tools, or bash fails on `\r`
 box found a real race (below, "Importing from the site"). Windows Sandbox
 stays for installer/release checks and for the user clicking through the
 real Windows app.
+
+**Test boxes moved to the Ubuntu server, 2026-12-12** (the user: "We dont
+install or keep autorundown installed on this pc. Everything is on the
+ubuntu server ... You are responsible to keep my pc clean from anything you
+have done."). Everything above about WSL is history: the PC's WSL Ubuntu
+distro (31.8 GB disk, Docker only), its images and 22 GB of build cache were
+removed, along with the 0.1.15 MSI install and its data. Docker Engine runs
+on `ubuntuserver` instead (Docker's own apt repo; `cquester` in the `docker`
+group). `tools/container/remote.sh`, run from the PC in Git Bash, sends a
+copy of the working tree (`box.sh`'s snapshot exclusions) to
+`~/ar-test/src-XXXXXX` on the server, runs `box.sh` / `server_test.sh` /
+a read-only command there, and removes the folder. Box ports stay on the
+server's 127.0.0.1; `remote.sh tunnel <name>` forwards both to the PC's
+localhost with `ssh -L`, so "admin" still arrives from loopback inside the
+box. `box.sh` skips its Windows `netstat` check when there is no
+`cmd.exe`. The server never sleeps, so the WSL keep-alive is gone; boxes
+still come back after a restart (`--restart unless-stopped`). The live app
+(8756, `~/AutoRundown`, `~/.autorundown`) is never touched: a box is
+isolated, and `remote.sh run` (evals against the live index) is for
+free, read-only commands only. `remote.sh clean` prunes the build cache
+after an image build; the `autorundown-test` image stays for the next chat.

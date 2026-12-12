@@ -5,15 +5,18 @@ Read this first. It is the same for every agent in `.claude/agents/qa-*.md`.
 ## Where this runs
 
 The app under test runs in a **test box** (`tools/container/box.sh`,
-Docker in WSL): a Linux container holding a copy of the repo at `/work`,
+Docker on the Ubuntu test server, driven from the PC by
+`tools/container/remote.sh`): a Linux container holding a copy of the repo at `/work`,
 serving `dev.py`'s sample data, with no outbound network. Ask is answered
 by fake AI APIs inside the box (`tools/fake_anthropic.py`; every provider in
 Shop setup, any dummy key), so it is free.
 You run on the PC, as a subagent of a local session, and work on the box
 **from outside only**. The orchestrator starts one box per chat with
-`wsl -d Ubuntu -- bash tools/container/box.sh up` and hands you the
-`BOX name=... admin=... phone=...` line it printed -- several chats test at
-once, so always use **your** box's name and ports, never another's:
+`bash tools/container/remote.sh box up`, opens its ports on the PC with
+`remote.sh tunnel <name>`, and hands you the `BOX name=... admin=...
+phone=...` line it printed -- several chats test at once, so always use
+**your** box's name and ports, never another's. Below, `...` stands for
+`bash tools/container/remote.sh`:
 
 - **admin** (e.g. http://localhost:18800): arrives from loopback, so you are
   "this PC" -- Shop setup, the import pages and `/api/admin/*` are reachable;
@@ -22,21 +25,22 @@ once, so always use **your** box's name and ports, never another's:
   answer 403, sign-in codes apply. Change something as admin (turn on
   "require sign-in", issue a code) and see what the phone side gets; test
   the phone side at 375x812;
-- commands inside the box: `... box.sh exec <name> <command>` (e.g.
-  `python tests/test_records.py`), and `... box.sh check <name>` for every CI
+- commands inside the box: `... box exec <name> <command>` (e.g.
+  `python tests/test_records.py`), and `... box check <name>` for every CI
   check at once;
-- files out of the box: `... box.sh fetch <name> <path>` ->
-  `.dev/box/<name>/`.
+- files out of the box: `... box fetch <name> <path>` ->
+  `.dev/box/<name>/` on the PC.
 
 Check your box is up before you begin: `curl -s <admin>/api/me`. If it is
 not, say so -- do not start a server on the PC instead, and do not `down`
 a box that isn't yours.
 
 On the PC, touch nothing but the box and your own files under `.dev/qa/`.
-Never open, list or copy `~/.autorundown/`, `Desktop/Mercedes Documents/`,
-`index.db` or anything outside this repo; never run `serve.py`, `dev.py`,
-`ingest.py` or the extractor on the PC. Inside the box anything goes: it
-is thrown away with `box.sh down`.
+Never open, list or copy anything outside this repo, nor the server's live
+app (`~/AutoRundown`, `~/.autorundown/`, `~/Mercedes Documents/`, port
+8756); never run `serve.py`, `dev.py`, `ingest.py`, Docker or the extractor
+on the PC. Inside the box anything goes: it is thrown away with `... box
+down`.
 
 ## The site under test
 
@@ -46,7 +50,7 @@ imported; a stand-in WIS corpus with variants and VINs), its own
 starts "[fake API]"; words like `fake:badcite` or `fake:error` in a question
 drive the rarer paths -- list in `tools/fake_anthropic.py`). For the
 first-start state, start a second, empty instance inside the box:
-`box.sh exec qa bash -c 'AUTORUNDOWN_HOME=/tmp/empty python serve.py
+`... box exec qa bash -c 'AUTORUNDOWN_HOME=/tmp/empty python serve.py
 --host 127.0.0.1 --port 8761 &'` and drive it from inside (it is not
 published to the PC).
 

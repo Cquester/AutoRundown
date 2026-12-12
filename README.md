@@ -832,7 +832,8 @@ python eval_wis.py                # Mercedes WIS retrieval + wrong-vehicle guard
 ```
 
 Contributors: `tools/container/README.md` starts a throwaway test box (Docker
-in WSL, sample data, no network) and runs every CI check inside it.
+on a Linux machine, sample data, no network) and runs every CI check inside
+it; `tools/container/remote.sh` drives one on a Linux server from Windows.
 
 **The shipped cases are archive-specific** — they cite page numbers from one
 particular manual set and will not pass against a different archive. Replace
