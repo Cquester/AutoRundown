@@ -33,6 +33,7 @@ broke:
 | GitHub settings: rulesets, Actions, secret scanning, `tools/github_setup.py`, `SECURITY.md`, `CODEOWNERS`, `dependabot.yml`, what the release job does | [`docs/notes/github-repo.md`](docs/notes/github-repo.md) |
 | `tools/container/` (test boxes), `tools/sandbox/` (Windows Sandbox) | [`docs/notes/test-environments.md`](docs/notes/test-environments.md) and `tools/container/README.md` |
 | `providers.py`, the AI provider selector, prices, `tools/fake_anthropic.py`'s provider fakes | [`docs/notes/ai-providers.md`](docs/notes/ai-providers.md) |
+| the open fix list (market choice without a VIN, Mercedes data not yet pulled, design) | [`docs/notes/review-2026-12-15.md`](docs/notes/review-2026-12-15.md) |
 | the EPC parts source — `extractor/pull_epc.js`, `epc_fv4.js`, the EPC↔WIS join (`index.link_sources`) (in the live index since 2026-10-23) | [`docs/notes/epc-source.md`](docs/notes/epc-source.md) |
 
 ---
