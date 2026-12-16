@@ -35,3 +35,6 @@ sample_charm/
 # Windows Sandbox exchange folder (tools/sandbox/start.ps1)
 .sandbox/
 index.before-epc.db*
+
+# notes kept on this PC only (pricing, business plans)
+docs/notes/*.local.md
