@@ -908,6 +908,11 @@ where one will be AI chat and then one will be keyword search".
   (drafts) and results; the right box shows whichever ran last. Remembered
   per device (`autorundown.leftMode`). Clear is "New chat" / "Clear search"
   and clears only that tab.
+- The AI chat's box empties as a message is sent (Enter or Send), not when
+  the reply comes (the user, 2026-12-18: it stayed in the box until the
+  answer arrived). A failed send puts it back if the box is still empty;
+  text typed while waiting is kept. Keyword search keeps its words, to
+  refine them. `tests/test_chat_ui.py`.
 - A chat is one `history` entry: the first answer is its `result`,
   follow-ups go into `result.turns` (`history.add_turn`; cost added; the
   entry moves to the top). `/api/ask` takes `chat` = that entry's id; the

@@ -3913,6 +3913,9 @@ async function ask() {
   toAnswerView();
   asking = true;
   $('#askBtn').disabled = true;
+  // the question is in the chat now: the box empties as it is sent, not when
+  // the reply comes (the user, 2026-12-18), so the next message can be typed
+  $('#q').value = '';
   stopSpeaking();
   const wait = `<div class="turn" id="turnWait"><div class="tq">${esc(q)}</div>`
     + `<div class="card" id="asking"><span class="spinner"></span> searching the manual&hellip;</div></div>`;
@@ -3936,7 +3939,6 @@ async function ask() {
     if (d.chat_id == null) chat.full = true;      // not kept: no follow-up possible
     chat.sel = chat.turns.length - 1;
     addCost(d);
-    $('#q').value = '';
     drawChat();
     selectTurn(chat.sel);
     shown.ai = true;
@@ -3946,6 +3948,9 @@ async function ask() {
     const w = $('#turnWait');
     w?.insertAdjacentHTML('beforeend', `<div class="card"><div class="errbox">${esc(e.message)}</div></div>`);
     w?.removeAttribute('id');
+    // and back in the box to send again, unless something new was typed there
+    if (mode === 'ai') { if (!$('#q').value.trim()) $('#q').value = q; }
+    else if (!drafts.ai.trim()) drafts.ai = q;
   } finally {
     asking = false;
     syncMode();

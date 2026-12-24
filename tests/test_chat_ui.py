@@ -96,11 +96,15 @@ def main(argv=None):
 
     asks, pages, forbidden, errors = [], [], [], []
     key = [True]
+    hold, held = [False], []          # hold[0]: an Ask waits until the test answers it
 
     def on_api(route, request):
         u = urlparse(request.url)
         if u.path == "/api/ask" and request.method == "POST":
             asks.append(request.post_data_json)
+            if hold[0]:
+                held.append(route)
+                return None
             return route.fulfill(json=canned(min(len(asks) - 1, 1)))
         if u.path == "/api/me":     # the test server has no key: Ask on unless a test says
             me = {**route.fetch().json(), "can_ask": key[0]}
@@ -229,6 +233,36 @@ def main(argv=None):
         pg.click("#modeTabs [data-mode=ai]")
         check("back on AI chat the conversation is still there",
               pg.locator("#out .areply").count() == 2)
+
+        # -- the box empties as a message is sent, not when the reply comes --
+        def send_held(q):
+            pg.fill("#q", q)
+            pg.press("#q", "Enter")
+            for _ in range(50):
+                if held:
+                    break
+                pg.wait_for_timeout(100)
+            return held.pop() if held else None
+
+        hold[0] = True
+        r = send_held("was it the relay?")
+        check("Enter: the box is empty while the reply is on its way",
+              r is not None and pg.input_value("#q") == ""
+              and pg.locator("#asking").is_visible(), pg.input_value("#q"))
+        if r:
+            r.fulfill(status=500, json={"detail": "test: the AI did not answer"})
+            pg.wait_for_function("!document.querySelector('#asking')")
+            check("  ... a failed send puts the message back in the box",
+                  pg.input_value("#q") == "was it the relay?", pg.input_value("#q"))
+        r = send_held("the relay clicks")
+        if r:
+            pg.fill("#q", "next: and the fuse?")
+            r.fulfill(json=canned(1))
+            pg.wait_for_function("document.querySelectorAll('#out .areply').length === 3")
+        check("  ... text typed while waiting is kept when the reply comes",
+              r is not None and pg.input_value("#q") == "next: and the fuse?", pg.input_value("#q"))
+        hold[0] = False
+        pg.fill("#q", "")
 
         # -- phone ------------------------------------------------------------
         ph = new_page(viewport={"width": 375, "height": 812}, is_mobile=True, has_touch=True)
